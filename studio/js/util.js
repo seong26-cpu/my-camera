@@ -1,5 +1,5 @@
 // 공용 도구 (탭·알림·파일)
-export const VERSION = 'v0.1.0';
+export const VERSION = 'v0.1.1';
 
 let toastTimer = 0;
 export function toast(msg, ms = 2600) {

@@ -5,7 +5,9 @@ const path = require('path');
 const zlib = require('zlib');
 
 const ROOT = path.resolve(__dirname, '../..');
-const BASE = 'http://studio.test/studio/';
+const LOCAL = process.argv.includes('--local');
+const BASE = LOCAL ? 'file://' + path.join(ROOT, 'studio/local/art-studio-local.html') : 'http://studio.test/studio/';
+console.log('대상:', LOCAL ? '로컬판(한 파일, file://)' : '웹판');
 const OUT = require('os').tmpdir();
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
 
@@ -29,6 +31,7 @@ const check = (name, ok, info = '') => { results.push({ name, ok: !!ok, info });
   let genMode = 'cors'; // cors | nocors | limit
   await ctx.route('**/*', async (route) => {
     const u = new URL(route.request().url());
+    if (u.protocol === 'file:') return route.continue();
     if (u.hostname === 'studio.test') {
       let p = path.join(ROOT, decodeURIComponent(u.pathname));
       if (p.endsWith('/')) p += 'index.html';
@@ -52,9 +55,16 @@ const check = (name, ok, info = '') => { results.push({ name, ok: !!ok, info });
   page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
 
+  const outside = [];
+  page.on('request', (r) => { const u = r.url(); if (/^https?:/.test(u) && !u.startsWith('http://studio.test/') && !u.startsWith('https://image.pollinations.ai/')) outside.push(u); });
   await page.goto(BASE);
   await page.waitForFunction(() => window.__studio && window.__studio.gen);
   check('앱이 오류 없이 열림', errors.length === 0, errors.join(' | '));
+  if (LOCAL) {
+    check('로컬판 표시', /로컬판/.test(await page.textContent('#ver')));
+    const files = await page.evaluate(() => [...document.querySelectorAll('script[src],link[href]')].map((e) => e.getAttribute('src') || e.getAttribute('href')).filter((u) => !u.startsWith('data:')));
+    check('로컬판: 바깥 파일을 부르지 않음(한 파일)', files.length === 0, files.join(','));
+  }
 
   // ---------- ① 캔버스 ----------
   const P = (fn, ...a) => page.evaluate(([f, a]) => window.__studio.paint[f](...a), [fn, a]);
@@ -306,6 +316,7 @@ const check = (name, ok, info = '') => { results.push({ name, ok: !!ok, info });
   const m = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, hasTouch: true, isMobile: true });
   await m.route('**/*', async (route) => {
     const u = new URL(route.request().url());
+    if (u.protocol === 'file:') return route.continue();
     if (u.hostname !== 'studio.test') return route.abort();
     let p = path.join(ROOT, decodeURIComponent(u.pathname)); if (p.endsWith('/')) p += 'index.html';
     if (!fs.existsSync(p)) return route.fulfill({ status: 404, body: '' });
@@ -325,6 +336,7 @@ const check = (name, ok, info = '') => { results.push({ name, ok: !!ok, info });
   await mp.screenshot({ path: path.join(OUT, 'shot-mobile.png') });
   check('모바일 오류 없음', merr.length === 0, merr.join('|'));
 
+  check('생성 엔진 말고 다른 인터넷 주소를 부르지 않음', outside.length === 0, outside.slice(0, 3).join(','));
   check('전체 실행 중 페이지 오류 없음', errors.filter((e) => !/Failed to load resource/.test(e)).length === 0, errors.join(' | '));
   const fail = results.filter((r) => !r.ok);
   console.log(`\n결과: ${results.length - fail.length}/${results.length} 통과`);
