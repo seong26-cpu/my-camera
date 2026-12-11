@@ -2,7 +2,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../vendor/three/OrbitControls.js';
 import { TransformControls } from '../vendor/three/TransformControls.js';
-import { toast, download, stamp, typing, currentTab, onTab, showTab } from './util.js';
+import { toast, download, stamp, typing, currentTab, onTab, showTab, saveImageDialog, canGzip, gzip, readMaybeGzip, OFFLINE } from './util.js';
+import { buildPerson, applyPose, readPose, presetPose, JOINTS, MIRROR, POSES, DEFAULT_BODY } from './person.js';
 
 const AUTOSAVE = 'studio.scene.v1';
 const TYPE_KO = { box: '상자', sphere: '구', cylinder: '원기둥', cone: '원뿔', plane: '판', person: '사람', light: '조명', image: '이미지 판' };
@@ -71,23 +72,6 @@ export function initScene(app) {
   }
   function shadowAll(o) { o.traverse((m) => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } }); }
 
-  function buildPerson(material) {
-    const g = new THREE.Group();
-    const cap = (r, len, x, y, z, rz = 0) => {
-      const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 6, 12), material);
-      m.position.set(x, y, z); m.rotation.z = rz; g.add(m); return m;
-    };
-    cap(0.24, 0.5, 0, 1.2, 0);                       // 몸통
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 20, 16), material); head.position.set(0, 1.72, 0); g.add(head);
-    cap(0.07, 0.5, -0.36, 1.18, 0, 0.12);            // 왼팔
-    cap(0.07, 0.5, 0.36, 1.18, 0, -0.12);            // 오른팔
-    cap(0.09, 0.62, -0.13, 0.42, 0);                 // 왼다리
-    cap(0.09, 0.62, 0.13, 0.42, 0);                  // 오른다리
-    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.08, 10), material); // 얼굴 방향 표시(+Z가 앞)
-    nose.rotation.x = Math.PI / 2; nose.position.set(0, 1.72, 0.17); g.add(nose);
-    return g;
-  }
-
   function create(d) {
     const color = d.color || COLORS[(seq - 1) % COLORS.length];
     let o;
@@ -98,7 +82,16 @@ export function initScene(app) {
       case 'cylinder': o = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 1, 32), m); o.position.y = 0.5; break;
       case 'cone': o = new THREE.Mesh(new THREE.ConeGeometry(0.5, 1, 32), m); o.position.y = 0.5; break;
       case 'plane': o = new THREE.Mesh(new THREE.BoxGeometry(2, 0.04, 2), m); o.position.y = 0.02; break;
-      case 'person': o = buildPerson(m); break;
+      case 'person': {
+        o = new THREE.Group();
+        const body = { ...DEFAULT_BODY, ...(d.body || {}), ...(d.body ? {} : { shirt: color }) };
+        const inner = buildPerson(body, d.pose || presetPose('stand'));
+        o.add(inner);
+        o.userData.inner = inner;
+        o.userData.preset = d.preset || (d.pose ? 'custom' : 'stand');
+        m.dispose();
+        break;
+      }
       case 'light': {
         o = new THREE.Group();
         const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.15, 16, 12), new THREE.MeshBasicMaterial({ color }));
@@ -154,6 +147,7 @@ export function initScene(app) {
     if (m && u.type !== 'image' && u.type !== 'light') { d.rough = +m.roughness.toFixed(2); d.metal = +m.metalness.toFixed(2); }
     if (u.type === 'light') d.intensity = u.light.intensity;
     if (u.type === 'image') { d.image = u.image; d.aspect = u.aspect; }
+    if (u.type === 'person') { d.body = { ...u.inner.userData.body }; d.pose = readPose(u.inner); d.preset = u.preset; d.color = d.body.shirt; }
     return d;
   }
   function serialize() {
@@ -219,14 +213,17 @@ export function initScene(app) {
 
   // ---------- 선택 ----------
   function materialOf(o) {
-    if (o.userData.type === 'light') return null;
+    if (o.userData.type === 'light' || o.userData.type === 'person') return null;
     let m = null; o.traverse((c) => { if (!m && c.isMesh) m = c.material; }); return m;
   }
   function select(o) {
     selected = o;
+    jointMode = false; $('pjGizmo').checked = false;
     if (o) tc.attach(o); else tc.detach();
     $('propBox').hidden = !o;
+    $('personBox').hidden = !o || o.userData.type !== 'person';
     syncProps();
+    syncPerson();
     renderList();
   }
   function syncProps() {
@@ -242,12 +239,15 @@ export function initScene(app) {
     if (m) { $('oRough').value = Math.round(m.roughness * 100); $('oMetal').value = Math.round(m.metalness * 100); }
     if (isLight) $('oIntensity').value = Math.round(o.userData.light.intensity);
     $('oPx').value = o.position.x.toFixed(2); $('oPy').value = o.position.y.toFixed(2); $('oPz').value = o.position.z.toFixed(2);
+    $('oSx').value = o.scale.x.toFixed(2); $('oSy').value = o.scale.y.toFixed(2); $('oSz').value = o.scale.z.toFixed(2);
+    $('oColor').parentElement.querySelector('span') && ($('oColor').parentElement.querySelector('span').textContent = o.userData.type === 'person' ? '옷 색' : '색');
   }
   $('oName').addEventListener('change', (e) => { if (selected) { selected.name = e.target.value.slice(0, 40) || selected.name; commit(); } });
   $('oColor').addEventListener('input', (e) => {
     if (!selected) return;
     selected.userData.color = e.target.value;
     if (selected.userData.type === 'light') { selected.userData.light.color.set(e.target.value); selected.children[0].material.color.set(e.target.value); }
+    else if (selected.userData.type === 'person') setBody({ shirt: e.target.value }, false);
     else materialOf(selected)?.color.set(e.target.value);
   });
   $('oColor').addEventListener('change', commit);
@@ -259,6 +259,104 @@ export function initScene(app) {
     if (!selected) return; const v = parseFloat(e.target.value); if (!isFinite(v)) return;
     selected.position.setComponent(i, v); commit();
   }));
+  // 크기: 가로(X)·세로(Y)·깊이(Z) 따로, 또는 비율 고정
+  ['oSx', 'oSy', 'oSz'].forEach((id, i) => $(id).addEventListener('change', (e) => {
+    if (!selected) return; let v = parseFloat(e.target.value); if (!isFinite(v) || v <= 0) { syncProps(); return; }
+    v = Math.min(50, Math.max(0.05, v));
+    if ($('oLock').checked) { const k = v / (selected.scale.getComponent(i) || 1); selected.scale.multiplyScalar(k); }
+    else selected.scale.setComponent(i, v);
+    syncProps(); commit();
+  }));
+  $('oScaleReset').addEventListener('click', () => { if (selected) { selected.scale.set(1, 1, 1); syncProps(); commit(); } });
+
+  // ---------- 사람: 자세·관절·체형 ----------
+  let jointMode = false;
+  const jSel = $('pjJoint');
+  Object.entries(JOINTS).forEach(([k, v]) => { const o = document.createElement('option'); o.value = k; o.textContent = v.ko; jSel.appendChild(o); });
+  const pSel = $('pjPreset');
+  Object.entries(POSES).forEach(([k, v]) => { const o = document.createElement('option'); o.value = k; o.textContent = v.ko; pSel.appendChild(o); });
+  { const o = document.createElement('option'); o.value = 'custom'; o.textContent = '(직접 조정함)'; pSel.appendChild(o); }
+  const inner = () => selected?.userData.inner;
+  const jointObj = () => inner()?.userData.joints[jSel.value];
+  function syncPerson() {
+    const P = inner();
+    if (!P) return;
+    pSel.value = selected.userData.preset || 'custom';
+    syncJoint();
+    const b = P.userData.body;
+    for (const k of ['skin', 'shirt', 'pants', 'shoes', 'hair']) $('pb_' + k).value = b[k];
+    for (const k of ['build', 'shoulders', 'armLen', 'legLen', 'head']) $('pb_' + k).value = Math.round(b[k] * 100);
+    $('pb_hairStyle').value = b.hairStyle; $('pb_sleeves').value = b.sleeves; $('pb_female').checked = !!b.female;
+  }
+  function syncJoint() {
+    const g = jointObj();
+    if (!g) return;
+    const lim = JOINTS[jSel.value].lim;
+    ['x', 'y', 'z'].forEach((ax, i) => {
+      const el = $('pj' + ax.toUpperCase());
+      el.min = lim[i][0]; el.max = lim[i][1];
+      el.disabled = lim[i][0] === lim[i][1];
+      el.value = Math.round(THREE.MathUtils.radToDeg(g.rotation[ax]));
+      $('pj' + ax.toUpperCase() + 'Out').value = el.value;
+    });
+    $('pjS').value = Math.round(g.scale.x * 100); $('pjSOut').value = $('pjS').value;
+  }
+  jSel.addEventListener('change', () => { syncJoint(); if (jointMode) attachJoint(); });
+  function setJoint(name, rx, ry, rz, sc, mirror) {
+    const P = inner(); if (!P) return;
+    const g = P.userData.joints[name];
+    if (rx != null) g.rotation.set(THREE.MathUtils.degToRad(rx), THREE.MathUtils.degToRad(ry), THREE.MathUtils.degToRad(rz));
+    if (sc != null) g.scale.setScalar(sc);
+    if (mirror && MIRROR[name]) {
+      const m = P.userData.joints[MIRROR[name]];
+      m.rotation.set(g.rotation.x, -g.rotation.y, -g.rotation.z); m.scale.copy(g.scale);
+    }
+    selected.userData.preset = 'custom'; pSel.value = 'custom';
+  }
+  ['X', 'Y', 'Z', 'S'].forEach((ax) => {
+    const el = $('pj' + ax);
+    el.addEventListener('input', () => {
+      $('pj' + ax + 'Out').value = el.value;
+      setJoint(jSel.value, +$('pjX').value, +$('pjY').value, +$('pjZ').value, +$('pjS').value / 100, $('pjMirror').checked);
+    });
+    el.addEventListener('change', commit);
+  });
+  $('pjResetJoint').addEventListener('click', () => { setJoint(jSel.value, 0, 0, 0, 1, $('pjMirror').checked); syncJoint(); commit(); });
+  pSel.addEventListener('change', () => {
+    if (!inner() || pSel.value === 'custom') return;
+    applyPose(inner(), presetPose(pSel.value));
+    selected.userData.preset = pSel.value;
+    syncJoint(); commit();
+  });
+  function attachJoint() { const g = jointObj(); if (g) { tc.attach(g); tc.setMode('rotate'); } }
+  $('pjGizmo').addEventListener('change', (e) => {
+    if (!inner()) { e.target.checked = false; return; }
+    jointMode = e.target.checked;
+    if (jointMode) attachJoint(); else { tc.attach(selected); setMode(document.querySelector('#gizmoModes .on')?.dataset.mode || 'translate'); }
+  });
+  tc.addEventListener('objectChange', () => { if (jointMode && selected) { selected.userData.preset = 'custom'; pSel.value = 'custom'; syncJoint(); } });
+  function setBody(patch, doCommit = true) {
+    const P = inner(); if (!P) return;
+    const pose = readPose(P);
+    const body = { ...P.userData.body, ...patch };
+    const N = buildPerson(body, pose);
+    selected.remove(P); disposeObj(P);
+    selected.add(N); selected.userData.inner = N; selected.userData.color = body.shirt;
+    shadowAll(N);
+    if (jointMode) attachJoint();
+    if (doCommit) commit();
+  }
+  for (const k of ['skin', 'shirt', 'pants', 'shoes', 'hair']) {
+    $('pb_' + k).addEventListener('input', (e) => setBody({ [k]: e.target.value }, false));
+    $('pb_' + k).addEventListener('change', () => { syncProps(); commit(); });
+  }
+  for (const k of ['build', 'shoulders', 'armLen', 'legLen', 'head']) {
+    $('pb_' + k).addEventListener('change', (e) => { setBody({ [k]: +e.target.value / 100 }); toGroundSoft(); });
+  }
+  $('pb_hairStyle').addEventListener('change', (e) => setBody({ hairStyle: e.target.value }));
+  $('pb_sleeves').addEventListener('change', (e) => setBody({ sleeves: e.target.value }));
+  $('pb_female').addEventListener('change', (e) => setBody({ female: e.target.checked }));
+  function toGroundSoft() { if (!selected) return; const box = new THREE.Box3().setFromObject(selected); if (isFinite(box.min.y) && Math.abs(box.min.y) < 1) { selected.position.y -= box.min.y; syncProps(); } }
 
   function renderList() {
     const ul = $('objList');
@@ -291,7 +389,13 @@ export function initScene(app) {
     ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
     const hits = ray.intersectObjects(objs.filter((o) => o.visible), true);
     let hit = null;
-    for (const h of hits) { let p = h.object; while (p && !objs.includes(p)) p = p.parent; if (p) { hit = p; break; } }
+    let part = null;
+    for (const h of hits) { let p = h.object; while (p && !objs.includes(p)) p = p.parent; if (p) { hit = p; part = h.object.userData.joint || null; break; } }
+    if (hit && hit === selected && hit.userData.type === 'person' && part) { // 이미 고른 사람의 팔·다리를 누르면 그 관절 선택
+      jSel.value = part; syncJoint(); if (jointMode) attachJoint();
+      toast(JOINTS[part].ko + ' 선택 — 오른쪽 [사람] 칸에서 조정');
+      return;
+    }
     select(hit);
   });
 
@@ -369,7 +473,15 @@ export function initScene(app) {
     renderer.render(scene, camera);
     return new Promise((res) => renderer.domElement.toBlob((b) => { helpers.forEach((o) => { o.visible = true; }); res(b); }, 'image/png'));
   }
-  $('sShot').addEventListener('click', async () => { const b = await capture(); await app.gallery.add(b, { kind: 'scene' }); download(b, `scene-${stamp()}.png`); toast('찍은 장면을 저장하고 갤러리에 담았습니다'); });
+  $('sShot').addEventListener('click', async () => {
+    const b = await capture();
+    await app.gallery.add(b, { kind: 'scene' });
+    const bmp = await createImageBitmap(b);
+    const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height; c.getContext('2d').drawImage(bmp, 0, 0);
+    const r = await saveImageDialog(c, `scene-${stamp()}`);
+    if (r) download(r.blob, r.name);
+    toast(r ? '장면을 저장하고 갤러리에 담았습니다' : '갤러리에 담았습니다');
+  });
   $('sToPaint').addEventListener('click', async () => {
     const b = await capture();
     const bmp = await createImageBitmap(b);
@@ -379,9 +491,10 @@ export function initScene(app) {
 
   // ---------- 장면 → 생성 문장 ----------
   const NAMED = [['red', '#d0312d'], ['orange', '#f28c28'], ['yellow', '#f4d03f'], ['green', '#3cb043'], ['teal', '#1abc9c'], ['blue', '#2e86de'], ['navy', '#1f2a5a'], ['purple', '#8e44ad'], ['pink', '#f78fb3'], ['brown', '#8d6e63'], ['white', '#f5f5f5'], ['gray', '#8a8a8a'], ['black', '#1a1a1a'], ['beige', '#e8d8b0']];
-  function colorName(hex) {
-    const c = new THREE.Color(hex); let best = 'gray', bd = Infinity;
-    for (const [n, h] of NAMED) { const k = new THREE.Color(h); const d = (c.r - k.r) ** 2 + (c.g - k.g) ** 2 + (c.b - k.b) ** 2; if (d < bd) { bd = d; best = n; } }
+  function colorName(hex) { // 화면에 보이는 색(sRGB) 기준으로 가장 가까운 이름
+    const rgb = (h) => { const n = parseInt(String(h).replace('#', '').slice(0, 6), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
+    const c = rgb(hex); let best = 'gray', bd = Infinity;
+    for (const [n, h] of NAMED) { const k = rgb(h); const d = (c[0] - k[0]) ** 2 + (c[1] - k[1]) ** 2 + (c[2] - k[2]) ** 2; if (d < bd) { bd = d; best = n; } }
     return best;
   }
   const NOUN = { box: 'box', sphere: 'ball', cylinder: 'cylinder', cone: 'cone', plane: 'flat platform', person: 'person' };
@@ -406,7 +519,11 @@ export function initScene(app) {
         const sz = new THREE.Box3().setFromObject(o).getSize(new THREE.Vector3());
         const big = Math.max(sz.x, sz.y, sz.z);
         const adj = u.type === 'person' ? '' : big > 2.5 ? 'large ' : big < 0.6 ? 'small ' : '';
-        noun = u.type === 'person' ? `a person in ${colorName(u.color)} clothes` : `a ${adj}${colorName(u.color)} ${NOUN[u.type]}`;
+        if (u.type === 'person') {
+          const bd = u.inner.userData.body;
+          const act = { stand: 'standing', tpose: 'in a T-pose', walk: 'walking', run: 'running', sit: 'sitting', wave: 'waving', point: 'pointing', armsCrossed: 'with arms crossed', think: 'in a thinking pose', kneel: 'kneeling', jump: 'jumping' }[u.preset] || 'posing';
+          noun = `${bd.female ? 'a woman' : 'a man'} in a ${colorName(bd.shirt)} shirt and ${colorName(bd.pants)} pants, ${act}`;
+        } else noun = `a ${adj}${colorName(u.color)} ${NOUN[u.type]}`;
         const custom = o.name && !o.name.startsWith(TYPE_KO[u.type]);
         if (custom) noun += ` (${o.name})`;
       }
@@ -425,6 +542,10 @@ export function initScene(app) {
   }
   $('sDescribe').addEventListener('click', () => {
     const s = describe();
+    if (OFFLINE || !app.gen) { // 오프라인 전용판: 생성 탭이 없으므로 복사만
+      navigator.clipboard?.writeText(s).then(() => toast('장면 설명(영어)을 복사했습니다', 3000), () => prompt('장면 설명 (복사해서 쓰세요)', s));
+      return;
+    }
     app.gen.usePrompt(s, null, true);
     showTab('gen');
     toast('장면 배치를 문장으로 바꿔 넣었습니다. 앞에 원하는 내용을 덧붙이세요', 3500);
@@ -452,11 +573,15 @@ export function initScene(app) {
   });
 
   // ---------- 저장·불러오기 ----------
-  $('sSave').addEventListener('click', () => download(new Blob([JSON.stringify(serialize(), null, 1)], { type: 'application/json' }), `scene-${stamp()}.json`));
+  $('sSave').addEventListener('click', async () => {
+    const text = JSON.stringify(serialize());
+    if ($('sGz').checked && canGzip) { download(await gzip(text), `scene-${stamp()}.json.gz`); toast('압축해서 저장했습니다 (.json.gz)'); }
+    else download(new Blob([text], { type: 'application/json' }), `scene-${stamp()}.json`);
+  });
   $('sLoad').addEventListener('change', async (e) => {
     const f = e.target.files[0]; e.target.value = '';
     if (!f) return;
-    try { load(JSON.parse(await f.text())); commit(); toast('장면을 불러왔습니다'); }
+    try { load(JSON.parse(await readMaybeGzip(f))); commit(); toast('장면을 불러왔습니다'); }
     catch (err) { toast('불러오기 실패: ' + err.message, 4000); }
   });
   $('sNew').addEventListener('click', () => {
@@ -517,6 +642,11 @@ export function initScene(app) {
     // 시험용
     _state: () => ({ count: objs.length, names: objs.map((o) => o.name), selected: selected?.name || null, undo: undo.length, redo: redo.length, shots: shots.length, mode: tc.mode }),
     _select: (name) => select(objs.find((o) => o.name === name) || null),
+    _joint: (name) => { const g = inner()?.userData.joints[name]; return g ? [g.rotation.x, g.rotation.y, g.rotation.z].map((v) => Math.round(THREE.MathUtils.radToDeg(v))).concat(g.scale.x) : null; },
+    _body: () => inner()?.userData.body || null,
+    _scale: () => selected ? selected.scale.toArray().map((v) => +v.toFixed(3)) : null,
+    _size: () => { if (!selected) return null; const v = new THREE.Box3().setFromObject(selected).getSize(new THREE.Vector3()); return v.toArray().map((x) => +x.toFixed(3)); },
+    _preset: () => selected?.userData.preset || null,
     _move: (x, y, z) => { if (selected) { selected.position.set(x, y, z); commit(); } },
     _serialize: serialize,
     _screenOf: (name) => {

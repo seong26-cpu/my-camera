@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>나의 아트 스튜디오 사용설명서</title>
+<style>
+  :root { --bg:#f7f5f1; --ink:#1f1d1a; --sub:#6b665e; --line:#ddd6cc; --acc:#5b4bdb; --panel:#fff; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#17161a; --ink:#eeeaf2; --sub:#a29daa; --line:#3a3842; --acc:#8d80ff; --panel:#222127; } }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.6 system-ui,"Malgun Gothic",sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 24px 16px 60px; }
+  h1 { font-size: 24px; } h2 { font-size: 19px; margin-top: 32px; border-bottom: 2px solid var(--acc); padding-bottom: 4px; }
+  table { width:100%; border-collapse: collapse; background: var(--panel); margin: 8px 0; font-size: 14px; }
+  th, td { border:1px solid var(--line); padding: 6px 8px; text-align:left; vertical-align: top; }
+  th { background: var(--bg); }
+  .box { background: var(--panel); border:1px solid var(--line); border-left: 4px solid var(--acc); padding: 10px 14px; border-radius: 6px; }
+  kbd { background: var(--panel); border:1px solid var(--line); border-radius: 4px; padding: 0 5px; font-size: 13px; }
+  small { color: var(--sub); }
+</style>
+</head>
+<body><main>
+<h1>🎨 나의 아트 스튜디오 사용설명서 <small>{{VERSION}}</small></h1>
+
+<div class="box">
+  <b>결론:</b> 인터넷이 막힌 회사 PC에서는 <b>art-studio-offline.html</b>, 집에서는 <b>art-studio-local.html</b>을 더블클릭하세요.
+  설치가 필요 없고, 크롬·엣지 최신판을 권장합니다.
+</div>
+
+<h2>1. 어떤 파일을 열까요?</h2>
+<table>
+  <tr><th>파일</th><th>언제</th><th>인터넷</th><th>메뉴</th></tr>
+  <tr><td>art-studio-offline.html</td><td>회사 PC, 인터넷 차단 환경</td><td><b>전혀 쓰지 않음</b> (브라우저 보안 규칙으로 연결 자체를 막음)</td><td>캔버스·포토 / 3D / 영상·모션 / 갤러리</td></tr>
+  <tr><td>art-studio-local.html</td><td>인터넷이 되는 곳</td><td>이미지 생성 때만 사용</td><td>위 + ✨ 이미지 생성</td></tr>
+</table>
+
+<h2>2. 🖌 캔버스·포토 (그림판 + 포토샵식)</h2>
+<table>
+  <tr><th>구분</th><th>기능</th><th>단축키</th></tr>
+  <tr><td>선택</td><td>사각 선택, 자유형 선택(올가미), 모두 선택, 선택 해제. 선택 영역이 있으면 그리기·필터·뒤집기가 그 안에만 적용</td><td><kbd>M</kbd> <kbd>Q</kbd> <kbd>Ctrl+A</kbd> <kbd>Esc</kbd></td></tr>
+  <tr><td>편집</td><td>잘라내기, 복사, 붙여넣기(새 레이어), 지우기, 선택 영역 채우기, 선택 영역으로 자르기(크롭). 다른 프로그램에서 복사한 그림도 붙여넣기 됨</td><td><kbd>Ctrl+X</kbd> <kbd>Ctrl+C</kbd> <kbd>Ctrl+V</kbd> <kbd>Del</kbd></td></tr>
+  <tr><td>이동</td><td>선택 영역(없으면 레이어 전체)을 끌어서 옮기기, <kbd>Shift</kbd> = 가로·세로 고정</td><td><kbd>V</kbd></td></tr>
+  <tr><td>그리기</td><td>연필(각진 선), 붓(필압), 에어브러시, 지우개, 채우기(모든 레이어 기준), 색 뽑기(오른쪽 클릭 = 색2)</td><td><kbd>P</kbd> <kbd>B</kbd> <kbd>A</kbd> <kbd>E</kbd> <kbd>G</kbd> <kbd>I</kbd></td></tr>
+  <tr><td>텍스트</td><td>글꼴 5종, 크기, 굵게, 기울임, 테두리(색2), 바탕(색2), 여러 줄</td><td><kbd>T</kbd>, 넣기 <kbd>Ctrl+Enter</kbd></td></tr>
+  <tr><td>도형 8종</td><td>직선, 화살표, 사각형, 둥근 사각형, 원, 삼각형, 마름모, 별 — 외곽선 / 채움 / 외곽선+채움. <kbd>Shift</kbd> = 정사각·정원·45°</td><td><kbd>L</kbd> <kbd>R</kbd> <kbd>O</kbd></td></tr>
+  <tr><td>이미지</td><td>90°·180° 회전, 좌우·상하 뒤집기, 캔버스 크기(늘리기 또는 여백 추가)</td><td></td></tr>
+  <tr><td>레이어</td><td>추가·삭제·복제·순서·숨기기·불투명도, <b>블렌드 모드 16종</b>(곱하기·스크린·오버레이 등), 아래로 병합, 이미지 병합</td><td></td></tr>
+  <tr><td>조정 (포토샵식)</td><td>밝기/대비, 색조/채도, 레벨, 곡선, 색온도/틴트, 활기, 흑백, 세피아, 반전, 포스터화, 한계값 — 미리보기 후 적용</td><td></td></tr>
+  <tr><td>필터</td><td>가우시안 흐림, 언샵 마스크(선명하게), 노이즈, 모자이크, 엠보스, 윤곽선 찾기, 비네트</td><td></td></tr>
+  <tr><td>사진 넣기</td><td><b>여러 장 한 번에</b> 선택 → 각각 새 레이어. 끌어 놓기도 가능</td><td></td></tr>
+  <tr><td>저장(압축)</td><td>PNG / JPEG / WebP, 품질, 크기 배율(100·75·50·25%). <b>저장 전에 예상 용량</b>을 보여 줌</td><td><kbd>Ctrl+S</kbd></td></tr>
+  <tr><td>화면</td><td>휠·두 손가락 확대, 스페이스·가운데·오른쪽 버튼으로 끌어 이동, 화면 맞춤</td><td><kbd>0</kbd> <kbd>[</kbd> <kbd>]</kbd></td></tr>
+</table>
+
+<h2>3. 🧊 3D 장면</h2>
+<table>
+  <tr><th>구분</th><th>기능</th></tr>
+  <tr><td>넣기</td><td>상자·구·원기둥·원뿔·판·사람·조명·이미지 판</td></tr>
+  <tr><td>크기</td><td>오른쪽 칸 <b>크기 X(가로)·Y(세로)·Z(깊이)</b>를 따로 입력 → 좌우로 늘리기, 위아래로 키우기. [비율 고정]도 가능. [⤢ 크기] 손잡이의 축을 끌어도 됨</td></tr>
+  <tr><td>사람 자세</td><td>프리셋 11종(서기·T자·걷기·달리기·앉기·손 흔들기·가리키기·팔짱·생각하기·무릎 꿇기·점프)</td></tr>
+  <tr><td>사람 관절</td><td>머리·목·가슴·허리·골반·양쪽 어깨·팔꿈치·손목·엉덩이·무릎·발목을 <b>하나씩</b> 앞뒤·비틀기·옆으로 돌리기. 부위 크기 %, 좌우 대칭, 화면에서 손잡이로 직접 돌리기. 사람을 고른 뒤 팔·다리를 누르면 그 관절이 선택됨</td></tr>
+  <tr><td>사람 체형·옷</td><td>피부·윗옷·바지·신발·머리카락 색, 머리 모양 4종, 반소매/긴소매, 여성 체형, 몸집·어깨·팔 길이·다리 길이·머리 크기</td></tr>
+  <tr><td>카메라</td><td>화각, 샷 저장, 장면 찍기(압축 저장), 캔버스로 보내기</td></tr>
+  <tr><td>저장</td><td>장면 파일 저장(<b>압축 .json.gz</b>) / 불러오기, 자동 저장, 되돌리기</td></tr>
+</table>
+<p><small>단축키: <kbd>W</kbd> 이동 · <kbd>E</kbd> 회전 · <kbd>R</kbd> 크기 · <kbd>F</kbd> 초점 · <kbd>Delete</kbd> · <kbd>Ctrl+D</kbd> 복제 · <kbd>Ctrl+Z/Y</kbd></small></p>
+
+<h2>4. 🎬 영상·모션 (프리미어 + 애프터 이펙트 방식)</h2>
+<table>
+  <tr><th>구분</th><th>기능</th></tr>
+  <tr><td>소재</td><td>영상·사진·음악 <b>여러 개 한 번에</b> 넣기, 글자, 단색, 갤러리 그림 이어 붙이기</td></tr>
+  <tr><td>타임라인 (프리미어식)</td><td>끌어서 옮기기(자석처럼 붙음), 오른쪽 끝 = 길이, 왼쪽 끝 = 앞부분 자르기, 나누기 <kbd>S</kbd>, 복제, 삭제, 레이어 순서, 속도 0.25~4배, 볼륨, 소리 끄기, 페이드 인·아웃(겹치면 디졸브)</td></tr>
+  <tr><td>모션 (애프터 이펙트식)</td><td>시작→끝 키프레임(위치·크기·회전·불투명), 이징 6종, 모션 프리셋 10종(나타나기·밀려오기·튀어나오기·켄 번스 등), 위글(흔들기)</td></tr>
+  <tr><td>효과·합성</td><td>블렌드 모드 16종, 밝기·대비·채도·색조·흐림·흑백·세피아</td></tr>
+  <tr><td>글자</td><td>글꼴, 크기, 색, 테두리, 바탕 상자, 정렬, 타자기 효과</td></tr>
+  <tr><td>내보내기</td><td>WebM(브라우저가 지원하면 MP4도), 화질·용량 3단계(1.5·4·8Mbps), 전체 또는 고른 클립 구간, 소리 포함. 지금 장면을 사진으로 저장</td></tr>
+</table>
+<p><small>단축키: <kbd>Space</kbd> 재생/멈춤 · <kbd>S</kbd> 나누기 · <kbd>←</kbd><kbd>→</kbd> 한 프레임(<kbd>Shift</kbd> = 1초) · <kbd>Home</kbd> · <kbd>Delete</kbd> · <kbd>Ctrl+Z/Y</kbd></small></p>
+
+<h2>5. 꼭 알아 둘 점 (솔직한 한계)</h2>
+<ul>
+  <li>작업물은 <b>그 브라우저 안</b>에 저장됩니다. HTML 파일을 다른 폴더로 옮기거나 다른 브라우저로 열면 안 보일 수 있으니, 중요한 것은 [저장] 버튼으로 파일로 받아 두세요.</li>
+  <li>영상 내보내기는 <b>실제 길이만큼 시간</b>이 걸립니다(1분 영상 = 약 1분). 그동안 탭을 그대로 두세요.</li>
+  <li>포토샵·애프터 이펙트·프리미어 프로의 <b>모든</b> 기능은 아닙니다. 자주 쓰는 핵심 기능을 브라우저로 옮긴 것입니다(펜 도구 경로, 마스크 레이어, 3D 카메라 추적, 색 보정 LUT, 다중 키프레임 그래프 등은 아직 없음).</li>
+  <li>3D 사람은 기본 도형을 조합한 사실형 마네킹입니다. 사진 같은 실사 인물(피부 질감·머리카락 한 올)은 아닙니다.</li>
+  <li>영상의 흐림·밝기 등 효과는 크롬·엣지에서 가장 정확합니다(사파리는 일부 효과가 빠질 수 있음).</li>
+</ul>
+
+<h2>6. 문제가 생기면</h2>
+<p>화면 위 판 번호({{VERSION}}), 어느 메뉴에서 무엇을 눌렀는지, 화면에 나온 문장을 함께 알려 주세요.</p>
+</main></body>
+</html>

@@ -52,7 +52,7 @@ export async function initGallery(app) {
   const grid = document.getElementById('galGrid');
   const count = document.getElementById('galCount');
   const urls = [];
-  const KIND = { gen: '✨ 생성', paint: '🖌 캔버스', scene: '🧊 3D' };
+  const KIND = { gen: '✨ 생성', paint: '🖌 캔버스', scene: '🧊 3D', video: '🎬 영상' };
 
   async function render() {
     urls.splice(0).forEach((u) => URL.revokeObjectURL(u));
@@ -81,7 +81,8 @@ export async function initGallery(app) {
       b('🧊 3D로', async () => { await app.scene.addImagePlane(it.blob, it.prompt || '갤러리 이미지'); showTab('scene'); });
       b('💾', () => download(it.blob, `art-${it.kind || 'img'}-${it.id}.${it.blob.type.includes('jpeg') ? 'jpg' : 'png'}`));
       b('🗑', () => { if (confirm('이 그림을 지울까요?')) remove(it.id); });
-      if (it.prompt) b('📝 문장 다시 쓰기', () => { app.gen.usePrompt(it.prompt, it.seed); showTab('gen'); });
+      b('🎬 영상으로', async () => { await app.video.addMediaBlob(it.blob, it.prompt ? it.prompt.slice(0, 20) : '갤러리', 'image'); showTab('video'); });
+      if (it.prompt && app.gen) b('📝 문장 다시 쓰기', () => { app.gen.usePrompt(it.prompt, it.seed); showTab('gen'); });
       card.append(img, meta, row);
       grid.appendChild(card);
     }

@@ -15,60 +15,116 @@
   <header class="top">
     <h1>🎨 나의 아트 스튜디오 <small id="ver"></small></h1>
     <nav class="tabs" role="tablist">
-      <button role="tab" data-tab="paint" class="on">🖌 캔버스</button>
+      <button role="tab" data-tab="paint" class="on">🖌 캔버스·포토</button>
       <button role="tab" data-tab="scene">🧊 3D 장면</button>
-      <button role="tab" data-tab="gen">✨ 이미지 생성</button>
+      <button role="tab" data-tab="video">🎬 영상·모션</button>
+      <button role="tab" data-tab="gen" data-online>✨ 이미지 생성</button>
       <button role="tab" data-tab="gallery">🖼 갤러리 <span id="galCount"></span></button>
     </nav>
   </header>
 
-  <!-- ① 캔버스 그리기 -->
+  <!-- ① 캔버스 (그림판 + 포토샵식) -->
   <section id="tab-paint" class="tab on">
     <div class="tools">
       <div class="grp" id="paintTools">
+        <button data-tool="select" title="사각 선택 (M)">⬚ 선택</button>
+        <button data-tool="lasso" title="자유형 선택 (Q)">➰ 자유 선택</button>
+        <button data-tool="move" title="이동 — 선택 영역 또는 레이어 (V)">✥ 이동</button>
+        <button data-tool="pencil" title="연필 (P)">✏️ 연필</button>
         <button data-tool="brush" class="on" title="붓 (B)">🖌 붓</button>
+        <button data-tool="airbrush" title="에어브러시 (A)">💨 에어브러시</button>
         <button data-tool="eraser" title="지우개 (E)">🧽 지우개</button>
         <button data-tool="fill" title="채우기 (G)">🪣 채우기</button>
-        <button data-tool="picker" title="색 뽑기 (I)">💧 색 뽑기</button>
-        <button data-tool="line" title="직선 (L)">📏 직선</button>
-        <button data-tool="rect" title="사각형 (R)">▭ 사각형</button>
-        <button data-tool="ellipse" title="원 (O)">◯ 원</button>
+        <button data-tool="picker" title="색 뽑기 (I) — 오른쪽 클릭은 색 2">💧 색 뽑기</button>
+        <button data-tool="text" title="텍스트 (T)">🔤 텍스트</button>
+        <button data-tool="line" title="직선 (L)">📏</button>
+        <button data-tool="arrow" title="화살표">➜</button>
+        <button data-tool="rect" title="사각형 (R)">▭</button>
+        <button data-tool="roundrect" title="둥근 사각형">▢</button>
+        <button data-tool="ellipse" title="원 (O)">◯</button>
+        <button data-tool="triangle" title="삼각형">△</button>
+        <button data-tool="diamond" title="마름모">◇</button>
+        <button data-tool="star" title="별">☆</button>
       </div>
       <div class="grp">
-        <label>색 <input type="color" id="pColor" value="#222222"></label>
-        <label>굵기 <input type="range" id="pSize" min="1" max="120" value="12"><output id="pSizeOut">12</output></label>
+        <label title="색 1 (그리기)">색1 <input type="color" id="pColor" value="#222222"></label>
+        <button id="pSwap" title="색 바꾸기 (X)">⇄</button>
+        <label title="색 2 (도형 채움·글자 테두리·바탕)">색2 <input type="color" id="pColor2" value="#ffffff"></label>
+        <label>굵기 <input type="range" id="pSize" min="1" max="200" value="12"><output id="pSizeOut">12</output></label>
         <label>불투명 <input type="range" id="pAlpha" min="5" max="100" value="100"><output id="pAlphaOut">100</output>%</label>
         <label title="펜 압력에 따라 굵기 변화"><input type="checkbox" id="pPressure" checked> 필압</label>
-        <label title="도형 안쪽 채우기"><input type="checkbox" id="pShapeFill"> 도형 채움</label>
+        <select id="pShapeMode" title="도형 칠하기">
+          <option value="stroke">도형: 외곽선</option>
+          <option value="fill">도형: 채움(색1)</option>
+          <option value="both">도형: 외곽선+채움(색2)</option>
+        </select>
       </div>
       <div class="grp swatches" id="swatches"></div>
       <div class="grp">
-        <button id="pUndo" title="되돌리기 (Ctrl+Z)">↶ 되돌리기</button>
-        <button id="pRedo" title="다시 하기 (Ctrl+Y)">↷ 다시</button>
-        <button id="pClear">🗑 레이어 비우기</button>
-        <label class="btn">🖼 사진 넣기 <input type="file" id="pImport" accept="image/*" hidden></label>
-        <button id="pExport">💾 PNG 저장</button>
+        <div class="menu"><button class="menuBtn">✂ 편집 ▾</button><div class="menuList" hidden>
+          <button id="eCut">잘라내기 <kbd>Ctrl+X</kbd></button>
+          <button id="eCopy">복사 <kbd>Ctrl+C</kbd></button>
+          <button id="ePaste">붙여넣기 <kbd>Ctrl+V</kbd></button>
+          <button id="eDelete">선택 영역 지우기 <kbd>Del</kbd></button>
+          <button id="eFill">선택 영역 채우기(색1)</button>
+          <button id="eAll">모두 선택 <kbd>Ctrl+A</kbd></button>
+          <button id="eNone">선택 해제 <kbd>Esc</kbd></button>
+          <button id="eCrop">선택 영역으로 자르기(크롭)</button>
+        </div></div>
+        <div class="menu"><button class="menuBtn">🖼 이미지 ▾</button><div class="menuList" hidden>
+          <button id="iRotR">오른쪽으로 90° 회전</button>
+          <button id="iRotL">왼쪽으로 90° 회전</button>
+          <button id="iRot180">180° 회전</button>
+          <button id="iFlipH">좌우 뒤집기(레이어·선택)</button>
+          <button id="iFlipV">상하 뒤집기(레이어·선택)</button>
+          <button id="iResize">캔버스 크기…</button>
+        </div></div>
+        <div class="menu"><button class="menuBtn" id="menuFilterBtn">🎛 조정·필터 ▾</button><div class="menuList" id="menuFilter" hidden></div></div>
+      </div>
+      <div class="grp">
+        <button id="pUndo" title="되돌리기 (Ctrl+Z)">↶</button>
+        <button id="pRedo" title="다시 하기 (Ctrl+Y)">↷</button>
+        <button id="pClear" title="지금 레이어(또는 선택 영역) 비우기">🗑 비우기</button>
+        <label class="btn" title="여러 장을 한 번에 고를 수 있습니다">🖼 사진 넣기(여러 장) <input type="file" id="pImport" accept="image/*" multiple hidden></label>
+        <button id="pExport" title="형식·품질·크기를 골라 압축 저장 (Ctrl+S)">💾 저장(압축)</button>
         <button id="pToGallery">⭐ 갤러리에 담기</button>
-        <select id="pSizeSel" title="캔버스 크기 (바꾸면 그림이 맞춰 늘어남)">
-          <option value="1024x1024">1024×1024 정사각</option>
-          <option value="1280x720">1280×720 가로</option>
-          <option value="720x1280">720×1280 세로</option>
-        </select>
       </div>
     </div>
     <div class="paintWrap">
-      <div class="stage" id="paintStage"><canvas id="paintView"></canvas></div>
+      <div class="stage" id="paintStage">
+        <canvas id="paintView"></canvas>
+        <div id="textBox" class="textBox" hidden>
+          <textarea id="tText" rows="3" placeholder="글자를 입력하세요 (Ctrl+Enter = 넣기)"></textarea>
+          <div class="row">
+            <select id="tFont"></select>
+            <label>크기 <input id="tSize" type="number" min="6" max="600" value="48"></label>
+          </div>
+          <div class="row">
+            <label><input type="checkbox" id="tBold"> 굵게</label>
+            <label><input type="checkbox" id="tItalic"> 기울임</label>
+            <label title="색2로 테두리"><input type="checkbox" id="tOutline"> 테두리</label>
+            <label title="색2로 바탕"><input type="checkbox" id="tBg"> 바탕</label>
+          </div>
+          <div class="row"><button id="tOk" class="primary">넣기</button><button id="tCancel">취소</button></div>
+        </div>
+      </div>
       <aside class="layers">
         <h3>레이어</h3>
         <ul id="layerList"></ul>
         <div class="row">
-          <button id="lAdd">＋ 추가</button>
-          <button id="lDel">－ 삭제</button>
+          <button id="lAdd" title="새 레이어">＋</button>
+          <button id="lDel" title="레이어 삭제">－</button>
+          <button id="lDup" title="레이어 복제">⧉</button>
           <button id="lUp" title="위로">▲</button>
           <button id="lDown" title="아래로">▼</button>
         </div>
+        <div class="row">
+          <button id="lMerge" title="아래 레이어와 합치기">⤓ 아래로 병합</button>
+          <button id="lFlatten" title="모든 레이어를 하나로">▦ 이미지 병합</button>
+        </div>
+        <label>블렌드 모드 <select id="lBlend"></select></label>
         <label>레이어 불투명 <input type="range" id="lAlpha" min="0" max="100" value="100"></label>
-        <p class="hint">휠/두 손가락 = 확대, 스페이스+끌기 = 이동, 0 = 화면 맞춤</p>
+        <p class="hint">휠/두 손가락 = 확대 · 스페이스·가운데·오른쪽 끌기 = 화면 이동 · 0 = 화면 맞춤 · 사진은 끌어 놓기·붙여넣기도 됩니다.<br>선택 영역이 있으면 그리기·필터는 그 안에만 적용됩니다.</p>
       </aside>
     </div>
   </section>
@@ -107,7 +163,8 @@
         <button id="sToPaint">🖌 캔버스로</button>
         <button id="sDescribe" title="장면 배치를 영어 설명으로 바꿔 이미지 생성 칸에 넣기">📝 생성 프롬프트로</button>
         <button id="sSave">💾 장면 저장</button>
-        <label class="btn">📂 불러오기 <input type="file" id="sLoad" accept=".json,application/json" hidden></label>
+        <label title="장면 파일을 압축(.json.gz)해서 저장"><input type="checkbox" id="sGz" checked> 압축</label>
+        <label class="btn">📂 불러오기 <input type="file" id="sLoad" accept=".json,.gz,application/json,application/gzip" hidden></label>
         <button id="sNew">🆕 새 장면</button>
       </div>
     </div>
@@ -124,6 +181,35 @@
           <label>금속감 <input type="range" id="oMetal" min="0" max="100"></label>
           <label id="oIntensityRow">빛 세기 <input type="range" id="oIntensity" min="0" max="200"></label>
           <div class="xyz">위치 <input id="oPx" type="number" step="0.1"><input id="oPy" type="number" step="0.1"><input id="oPz" type="number" step="0.1"></div>
+          <div class="xyz" title="가로(좌우)·세로(위아래)·깊이(앞뒤) 크기 배율">크기 <input id="oSx" type="number" step="0.05" min="0.05" aria-label="가로"><input id="oSy" type="number" step="0.05" min="0.05" aria-label="세로"><input id="oSz" type="number" step="0.05" min="0.05" aria-label="깊이"></div>
+          <div class="row"><label><input type="checkbox" id="oLock"> 비율 고정</label><button id="oScaleReset">크기 원래대로</button></div>
+          <p class="hint">크기 칸: 가로(좌우로 늘리기) · 세로(위아래로 키우기) · 깊이. [⤢ 크기] 손잡이의 빨강·초록·파랑 축을 끌어도 됩니다.</p>
+        </div>
+        <div id="personBox" class="propBox" hidden>
+          <h3>🧍 사람 — 자세</h3>
+          <label>자세 프리셋 <select id="pjPreset"></select></label>
+          <label>관절(부위) <select id="pjJoint"></select></label>
+          <label>앞뒤 굽히기 <input type="range" id="pjX" min="-180" max="180" value="0"><output id="pjXOut">0</output></label>
+          <label>비틀기 <input type="range" id="pjY" min="-180" max="180" value="0"><output id="pjYOut">0</output></label>
+          <label>옆으로 <input type="range" id="pjZ" min="-180" max="180" value="0"><output id="pjZOut">0</output></label>
+          <label title="이 부위와 그 아래(예: 팔꿈치→손) 크기">부위 크기 % <input type="range" id="pjS" min="50" max="200" value="100"><output id="pjSOut">100</output></label>
+          <div class="row"><label><input type="checkbox" id="pjMirror"> 좌우 대칭</label><button id="pjResetJoint">관절 원래대로</button></div>
+          <label title="고른 관절에 회전 손잡이를 붙여 화면에서 직접 돌리기"><input type="checkbox" id="pjGizmo"> 🦴 관절을 손잡이로 돌리기</label>
+          <p class="hint">사람을 고른 뒤 팔·다리를 누르면 그 관절이 선택됩니다.</p>
+          <h3>🧍 사람 — 체형·옷</h3>
+          <label>피부 <input type="color" id="pb_skin"></label>
+          <label>윗옷 <input type="color" id="pb_shirt"></label>
+          <label>바지 <input type="color" id="pb_pants"></label>
+          <label>신발 <input type="color" id="pb_shoes"></label>
+          <label>머리카락 <input type="color" id="pb_hair"></label>
+          <label>머리 모양 <select id="pb_hairStyle"><option value="short">짧은 머리</option><option value="long">긴 머리</option><option value="bun">묶은 머리</option><option value="bald">민머리</option></select></label>
+          <label>소매 <select id="pb_sleeves"><option value="short">반소매</option><option value="long">긴소매</option></select></label>
+          <label><input type="checkbox" id="pb_female"> 여성 체형</label>
+          <label>몸집(굵기) % <input type="range" id="pb_build" min="70" max="150" value="100"></label>
+          <label>어깨 넓이 % <input type="range" id="pb_shoulders" min="80" max="130" value="100"></label>
+          <label>팔 길이 % <input type="range" id="pb_armLen" min="70" max="130" value="100"></label>
+          <label>다리 길이 % <input type="range" id="pb_legLen" min="70" max="130" value="100"></label>
+          <label>머리 크기 % <input type="range" id="pb_head" min="70" max="140" value="100"></label>
         </div>
         <h3>카메라</h3>
         <label>화각(FOV) <input type="range" id="cFov" min="15" max="100" value="45"><output id="cFovOut">45</output>°</label>
@@ -133,6 +219,47 @@
         <ul id="shotList"></ul>
         <button id="shotAdd">＋ 지금 위치를 샷으로</button>
       </aside>
+    </div>
+  </section>
+
+  <!-- ⑤ 영상·모션 (프리미어 + 애프터 이펙트 방식) -->
+  <section id="tab-video" class="tab">
+    <div class="tools">
+      <div class="grp">
+        <label class="btn" title="영상·사진·음악 파일을 여러 개 한꺼번에">＋ 영상·사진·음악 <input type="file" id="vImport" accept="video/*,image/*,audio/*" multiple hidden></label>
+        <button id="vAddText">🔤 글자</button>
+        <button id="vAddColor">🟦 단색</button>
+        <button id="vAddGallery">🖼 갤러리에서</button>
+      </div>
+      <div class="grp">
+        <button id="vHome" title="처음으로 (Home)">⏮</button>
+        <button id="vPlay" title="재생/멈춤 (스페이스)">▶ 재생</button>
+        <span id="vTime" class="lbl">0:00.00</span>
+      </div>
+      <div class="grp">
+        <button id="vSplit" title="재생 위치에서 나누기 (S)">✂ 나누기</button>
+        <button id="vDup" title="복제 (Ctrl+D)">⧉</button>
+        <button id="vDel" title="삭제 (Delete)">🗑</button>
+        <button id="vUp" title="레이어 위로">▲</button>
+        <button id="vDown" title="레이어 아래로">▼</button>
+        <button id="vUndo" title="되돌리기 (Ctrl+Z)">↶</button>
+        <button id="vRedo" title="다시 (Ctrl+Y)">↷</button>
+        <button id="vDeselect" title="프로젝트 설정 보기">⚙ 프로젝트</button>
+      </div>
+      <div class="grp">
+        <button id="vFrame">📸 지금 장면 사진</button>
+        <button id="vExport" class="primary">⬇ 영상 내보내기</button>
+        <progress id="vProgress" max="100" value="0" hidden></progress>
+        <button id="vNew">🆕 새 프로젝트</button>
+      </div>
+    </div>
+    <div class="videoWrap">
+      <div class="vMain">
+        <div class="vStage"><canvas id="vCanvas" width="1280" height="720"></canvas></div>
+        <div class="tlBar"><span class="lbl">타임라인 (위 행 = 위 레이어 · 클립 끌기 = 옮기기 · 양 끝 끌기 = 길이/앞 자르기)</span><label class="lbl">확대 <input type="range" id="vZoom" min="15" max="240" value="60"></label></div>
+        <div id="vTimeline" class="timeline"></div>
+      </div>
+      <aside id="vProps" class="props vProps"></aside>
     </div>
   </section>
 
