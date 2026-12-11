@@ -196,6 +196,7 @@
         <button data-click-sel='[data-add="light"]'>💡 조명</button>
         <button data-click="sImg">🖼 이미지 판…</button>
         <button data-click="sAddText">🔤 3D 글자…</button>
+        <button data-click="sGlb">🗿 3D 모델(GLB) 불러오기…</button>
       </div></div>
       <div class="menu"><button class="menuBtn">모션</button><div class="menuList" hidden>
         <button data-click="sMotion">재생/멈춤 <kbd>M</kbd></button>
@@ -244,6 +245,7 @@
         <button data-add="light" title="조명 넣기">💡</button>
         <label class="btn" title="이미지 판 넣기">🖼<input type="file" id="sImg" accept="image/*" hidden></label>
         <button id="sAddText" title="3D 글자 넣기">🔤</button>
+        <label class="btn" title="3D 모델(.glb) 불러오기">🗿<input type="file" id="sGlb" accept=".glb,.gltf,model/gltf-binary,model/gltf+json" hidden></label>
       </nav>
       <div class="stage" id="sceneStage"></div>
       <aside class="panel props">
@@ -266,6 +268,11 @@
             <div class="row"><label><input type="checkbox" id="oBold"> 굵게</label><label><input type="checkbox" id="oOutline"> 검은 테두리</label></div>
             <label>두께 <input type="range" id="oDepth" min="0" max="30"></label>
             <label title="카메라를 돌려도 글자가 항상 정면을 봄"><input type="checkbox" id="oBillboard"> 항상 카메라 보기</label>
+          </div>
+          <div id="oModelBox" hidden>
+            <label>동작 <select id="oAnim"></select></label>
+            <label>동작 빠르기 <input type="range" id="oAnimSpeed" min="10" max="300"></label>
+            <p class="hint" id="oModelInfo"></p>
           </div>
           <div class="kfHead">모션 (반복 움직임)</div>
           <label>종류 <select id="oMotion"><option value="none">없음</option><option value="spin">빙글빙글 돌기</option><option value="bob">위아래 둥실</option><option value="pulse">커졌다 작아졌다</option><option value="swing">좌우 흔들기</option><option value="orbit">원 그리며 돌기</option><option value="bounce">통통 튀기</option></select></label>
@@ -349,6 +356,15 @@
         <button id="vLinear">선형(Linear)</button>
         <button id="vHold">정지(Hold)</button>
       </div></div>
+      <div class="menu"><button class="menuBtn">효과</button><div class="menuList" hidden>
+        <button data-click="vAddParticles">✨ 파티클(눈·비·불꽃·불·연기·꽃가루…)</button>
+        <button data-click="vAddSaber">⚔ 빛나는 선(Saber 스타일)</button>
+        <div class="menuHead">3D (애프터 이펙트식)</div>
+        <button data-click="vAddCam">🎥 3D 카메라</button>
+        <button data-click="vAddLight">💡 3D 조명</button>
+        <div class="menuHead">트래킹</div>
+        <button id="vTrackHelp">📍 트래킹·흔들림 보정 사용법</button>
+      </div></div>
       <div class="menu"><button class="menuBtn">트랙</button><div class="menuList" hidden>
         <button id="vAddV">＋ 비디오 트랙 추가</button>
         <button id="vAddA">＋ 오디오 트랙 추가</button>
@@ -396,6 +412,10 @@
         <label class="btn" title="영상·사진·음악 파일을 여러 개 한꺼번에">＋<input type="file" id="vImport" accept="video/*,image/*,audio/*" multiple hidden></label>
         <button id="vAddText" title="글자 클립">🔤</button>
         <button id="vAddColor" title="단색 클립">🟦</button>
+        <button id="vAddParticles" title="파티클">✨</button>
+        <button id="vAddSaber" title="빛나는 선(Saber 스타일)">⚔</button>
+        <button id="vAddCam" title="3D 카메라">🎥</button>
+        <button id="vAddLight" title="3D 조명">💡</button>
       </nav>
       <div class="vMain">
         <div class="vStage"><canvas id="vCanvas" width="1280" height="720"></canvas></div>

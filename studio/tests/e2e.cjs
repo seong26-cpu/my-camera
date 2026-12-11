@@ -32,6 +32,36 @@ function wav(sec, fn, sr = 48000) {
   return b;
 }
 
+// 아주 작은 GLB(빨간 상자 + 위아래로 움직이는 동작 'move') 만들기
+function glb() {
+  const P = [-0.5,-0.5,-0.5, 0.5,-0.5,-0.5, 0.5,0.5,-0.5, -0.5,0.5,-0.5, -0.5,-0.5,0.5, 0.5,-0.5,0.5, 0.5,0.5,0.5, -0.5,0.5,0.5];
+  const I = [0,2,1, 0,3,2, 4,5,6, 4,6,7, 0,1,5, 0,5,4, 3,7,6, 3,6,2, 1,2,6, 1,6,5, 0,4,7, 0,7,3];
+  const T = [0, 1], O = [0, 0, 0, 0, 1, 0];
+  const pos = Buffer.from(new Float32Array(P).buffer), idx = Buffer.from(new Uint16Array(I).buffer);
+  const tin = Buffer.from(new Float32Array(T).buffer), tout = Buffer.from(new Float32Array(O).buffer);
+  const pad = (b) => Buffer.concat([b, Buffer.alloc((4 - (b.length % 4)) % 4)]);
+  const parts = [pos, idx, tin, tout].map(pad);
+  let off = 0; const views = parts.map((b, i) => { const v = { buffer: 0, byteOffset: off, byteLength: [pos, idx, tin, tout][i].length }; off += b.length; return v; });
+  const bin = Buffer.concat(parts);
+  const json = {
+    asset: { version: '2.0', generator: 'e2e' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0, name: 'box' }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1, material: 0 }] }],
+    materials: [{ pbrMetallicRoughness: { baseColorFactor: [1, 0, 0, 1], metallicFactor: 0, roughnessFactor: 1 } }],
+    buffers: [{ byteLength: bin.length }], bufferViews: views,
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 8, type: 'VEC3', min: [-0.5, -0.5, -0.5], max: [0.5, 0.5, 0.5] },
+      { bufferView: 1, componentType: 5123, count: 36, type: 'SCALAR' },
+      { bufferView: 2, componentType: 5126, count: 2, type: 'SCALAR', min: [0], max: [1] },
+      { bufferView: 3, componentType: 5126, count: 2, type: 'VEC3' },
+    ],
+    animations: [{ name: 'move', samplers: [{ input: 2, output: 3, interpolation: 'LINEAR' }], channels: [{ sampler: 0, target: { node: 0, path: 'translation' } }] }],
+  };
+  let j = Buffer.from(JSON.stringify(json)); j = Buffer.concat([j, Buffer.alloc((4 - (j.length % 4)) % 4, 0x20)]);
+  const head = Buffer.alloc(12); head.write('glTF', 0); head.writeUInt32LE(2, 4); head.writeUInt32LE(12 + 8 + j.length + 8 + bin.length, 8);
+  const ch = (len, type) => { const b = Buffer.alloc(8); b.writeUInt32LE(len, 0); b.write(type, 4); return b; };
+  return Buffer.concat([head, ch(j.length, 'JSON'), j, ch(bin.length, 'BIN\0'), bin]);
+}
+
 const results = [];
 const check = (name, ok, info = '') => { results.push({ name, ok: !!ok, info }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${info ? '  — ' + info : ''}`); };
 
@@ -67,7 +97,7 @@ const check = (name, ok, info = '') => { results.push({ name, ok: !!ok, info });
   await page.waitForFunction(() => window.__studio && window.__studio.video && window.__studio.scene);
   check('앱이 오류 없이 열림', errors.length === 0, errors.join(' | '));
   const ver = await page.textContent('#ver');
-  check('판 번호 v0.3.0', /v0\.3\.0/.test(ver), ver);
+  check('판 번호 v0.4.0', /v0\.4\.0/.test(ver), ver);
   check('이미지 생성 기능 없음(탭·코드)', (await page.locator('[data-tab="gen"], #tab-gen, #gPrompt').count()) === 0 && (await page.evaluate(() => !window.__studio.gen)));
   if (MODE === 'local') {
     check('로컬판 표시', /로컬/.test(ver), ver);
@@ -124,7 +154,7 @@ const check = (name, ok, info = '') => { results.push({ name, ok: !!ok, info });
     check('메뉴줄 접기', !(await sp.isVisible('#tab-paint .menubar')));
     await sp.click('.viewBtns [data-ui="menubar"]');
     await sp.click('[data-tab="video"]'); await sp.waitForTimeout(200);
-    check('영상 메뉴: 파일·편집·클립·트랙·오디오·보기', (await sp.locator('#tab-video .menuBtn').allTextContents()).join(',') === '파일,편집,클립,트랙,오디오,보기');
+    check('영상 메뉴: 파일·편집·클립·효과·트랙·오디오·보기', (await sp.locator('#tab-video .menuBtn').allTextContents()).join(',') === '파일,편집,클립,효과,트랙,오디오,보기');
     await sp.screenshot({ path: path.join(OUT, 'shot-video-empty-768.png') });
     await small.close();
   }
@@ -559,6 +589,54 @@ const check = (name, ok, info = '') => { results.push({ name, ok: !!ok, info });
     check('영상 탭 정리됨', (await page.evaluate(() => window.__studio.video._state().clips.length)) === v0);
   }
 
+  // ==================== 3D: GLB 모델 ====================
+  {
+    const gpath = path.join(OUT, '로봇.glb'); fs.writeFileSync(gpath, glb());
+    const bad = path.join(OUT, 'broken.glb'); fs.writeFileSync(bad, Buffer.from('glTF this is not a model'));
+    const n0 = (await S('_state')).count;
+    await page.setInputFiles('#sGlb', bad);
+    await page.waitForTimeout(400);
+    check('깨진 GLB 는 거절(음성)', (await S('_state')).count === n0 && /모델을 읽을 수 없|못 읽습니다/.test(await page.textContent('#toast')), await page.textContent('#toast'));
+    // (Playwright 는 한글 경로 파일을 넘기지 못해서 내용으로 넘김 — 파일 이름은 그대로 한글)
+    await page.setInputFiles('#sGlb', { name: '로봇.glb', mimeType: 'model/gltf-binary', buffer: fs.readFileSync(gpath) });
+    await page.waitForFunction(() => { const m = window.__studio.scene._model('로봇'); return m && m.loaded; }, null, { timeout: 8000 }).catch(() => {});
+    let md = await S('_model', '로봇');
+    check('GLB 불러오기 → 3D 모델 추가·선택', md && md.loaded && md.meshes >= 1 && (await S('_state')).selected === '로봇', JSON.stringify(md));
+    check('GLB 크기 자동 맞춤(가장 긴 변 = 2)', md && Math.abs(Math.max(...md.size) - 2) < 0.05, JSON.stringify(md && md.size));
+    check('GLB 동작(애니메이션) 목록·재생', md && md.anims.join() === 'move' && md.playing, JSON.stringify(md && md.anims));
+    check('모델 칸: 동작 고르기 보임', await page.isVisible('#oAnim') && !(await page.isVisible('#oColor')));
+    await page.selectOption('#oAnim', '');
+    check('동작 멈춤 선택 → 재생 안 함', !(await S('_model', '로봇')).playing);
+    await page.selectOption('#oAnim', 'move');
+    // 복사·붙여넣기 → 같은 모델 복제
+    await page.keyboard.press('Control+c'); await page.keyboard.press('Control+v');
+    await page.waitForFunction(() => { const m = window.__studio.scene._model('로봇 복사'); return m && m.loaded; }, null, { timeout: 5000 }).catch(() => {});
+    check('모델 복사·붙여넣기', (await S('_model', '로봇 복사'))?.loaded === true);
+    await S('_select', '로봇 복사'); await page.click('#sDel');
+    // 장면 파일에 모델이 함께 저장됨
+    await page.evaluate(() => { document.getElementById('sGz').checked = false; });
+    const [dl] = await Promise.all([page.waitForEvent('download'), act('#sSave')]);
+    const sp2 = path.join(OUT, dl.suggestedFilename()); await dl.saveAs(sp2);
+    const sj = JSON.parse(fs.readFileSync(sp2, 'utf8'));
+    const mobj = sj.objects.find((o) => o.type === 'model');
+    check('장면 파일 저장 → 모델 파일 포함(data URL)', mobj && sj.models && /^data:/.test(sj.models[mobj.modelId] || ''), Object.keys(sj.models || {}).join());
+    await page.evaluate(() => { document.getElementById('sGz').checked = true; });
+    // 새로고침 → 브라우저 저장소에서 복원
+    await page.waitForTimeout(700);
+    await page.reload(); await page.waitForFunction(() => window.__studio && window.__studio.scene);
+    await page.click('[data-tab="scene"]');
+    await page.waitForFunction(() => { const m = window.__studio.scene._model('로봇'); return m && (m.loaded || m.missing); }, null, { timeout: 8000 }).catch(() => {});
+    md = await S('_model', '로봇');
+    check('새로고침 뒤 GLB 모델 복원', md && md.loaded && !md.missing, JSON.stringify(md));
+    // 파일에서 다시 불러오기(모델 포함)
+    await S('_select', '로봇'); await page.click('#sDel');
+    await page.setInputFiles('#sLoad', sp2);
+    await page.waitForFunction(() => { const m = window.__studio.scene._model('로봇'); return m && m.loaded; }, null, { timeout: 8000 }).catch(() => {});
+    check('장면 파일 불러오기 → 모델도 복원', (await S('_model', '로봇'))?.loaded === true);
+    await page.screenshot({ path: path.join(OUT, 'shot-glb.png') });
+    await S('_select', '로봇'); await page.click('#sDel');
+  }
+
   // ==================== ③ 영상·모션 ====================
   await page.click('[data-tab="video"]'); await page.waitForTimeout(300);
   const V = (fn, ...a) => page.evaluate(([f, a]) => window.__studio.video[f](...a), [fn, a]);
@@ -888,6 +966,217 @@ const check = (name, ok, info = '') => { results.push({ name, ok: !!ok, info });
   const old = await V('_state');
   check('예전 판 영상 프로젝트 → 트랙으로 변환(겹친 글자는 V2)', old.clips.length === 2 && old.clips[0].track === 'V1' && old.clips[1].track === 'V2', JSON.stringify(old.clips.map((c) => [c.name, c.track])));
   check('예전 키프레임 → 새 키프레임(1.5초에 x=-50)', near(await V('_value', '옛 단색', 'x', 1.5), -50, 0.5));
+
+  // ==================== ③-2 영상: 파티클·빛나는 선·3D 레이어·트래킹 ====================
+  {
+    await page.click('[data-tab="video"]');
+    page.once('dialog', (d) => d.accept());
+    await act('#vNew');
+    await page.waitForTimeout(200);
+    check('새 영상 프로젝트', (await V('_state')).clips.length === 0);
+    const canvasSum = (x0, y0, w, h) => page.evaluate(([x0, y0, w, h]) => { const d = document.getElementById('vCanvas').getContext('2d').getImageData(x0, y0, w, h).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] * 3 + d[i + 1] * 5 + d[i + 2] * 7; return s; }, [x0, y0, w, h]);
+    // --- 파티클 ---
+    await act('[data-click="vAddParticles"]');
+    await page.waitForSelector('.modal');
+    await page.selectOption('.modal [data-field="preset"]', 'snow');
+    await page.click('.modal [data-ok]');
+    let st = await V('_state');
+    check('파티클 넣기(효과 메뉴) → 클립', st.clips.length === 1 && st.clips[0].type === 'particles' && st.clips[0].name === '눈 파티클', JSON.stringify(st.clips));
+    await V('_seek', 2);
+    const n1 = await V('_particles');
+    check('눈 파티클: 처음부터 가득(수백 개)', n1 > 300, String(n1));
+    const sumA = await canvasSum(0, 0, 1280, 720);
+    await V('_seek', 4); await V('_seek', 2);
+    check('파티클은 같은 시각이면 같은 그림(프레임 정확)', (await canvasSum(0, 0, 1280, 720)) === sumA);
+    await V('_set', '눈 파티클', { pt: { ...(await V('_clip', '눈 파티클')).pt, prewarm: false } });
+    await V('_seek', 0);
+    check('처음부터 가득 끄면 0초엔 거의 없음(음성)', (await V('_particles')) < 3, String(await V('_particles')));
+    await V('_seek', 2);
+    const n2 = await V('_particles');
+    await V('_set', '눈 파티클', { pt: { ...(await V('_clip', '눈 파티클')).pt, amount: 2 } });
+    check('양 2배 → 입자 약 2배', (await V('_particles')) > n2 * 1.6, `${n2}→${await V('_particles')}`);
+    await V('_select', '눈 파티클');
+    await page.selectOption('#vProps [data-sec="video.particles"] select', 'fire');
+    check('패널에서 종류 바꾸기(불) → 이름도 바뀜', (await V('_clip', '불 파티클'))?.pt.preset === 'fire');
+    await V('_seek', 1);
+    const fireSum = await canvasSum(560, 380, 160, 200);
+    check('불 파티클: 아래쪽 가운데가 밝게 그려짐', fireSum > 160 * 200 * 150, String(fireSum));
+    await page.keyboard.press('Delete');
+    // --- 빛나는 선 ---
+    await V('_seek', 0);
+    await page.click('#vAddSaber');
+    await page.waitForSelector('.modal');
+    await page.fill('.modal [data-field="glow"]', '#ff0000');
+    await page.click('.modal [data-ok]');
+    await V('_set', '빛나는 선', { sb: { ...(await V('_clip', '빛나는 선')).sb, x1: -400, y1: 0, x2: 400, y2: 0, flicker: 0, grow: 0.8 } });
+    check('빛나는 선: 기본 블렌드 = 스크린', (await V('_clip', '빛나는 선')).blend === 'screen');
+    await V('_seek', 1);
+    let core = await V('_pixel', 640, 360), glow = await V('_pixel', 640, 380), far = await V('_pixel', 640, 600);
+    check('빛나는 선: 심은 흰색에 가까움', core[0] > 230 && core[1] > 200 && core[2] > 200, core.join(','));
+    check('빛나는 선: 주변은 빛 색(빨강)으로 번짐', glow[0] > 30 && glow[0] > glow[1] * 2, glow.join(','));
+    check('빛나는 선: 먼 곳은 어두움(음성)', far[0] < 20, far.join(','));
+    await V('_seek', 0.2); // 그려지는 시간 0.8초 → 0.2초엔 앞 25%만
+    const startPx = await V('_pixel', 260, 360), mid = await V('_pixel', 800, 360);
+    check('그려지는 시간: 시작 쪽부터 그려짐(뒤쪽은 아직 없음)', startPx[0] > 200 && mid[0] < 40, `${startPx} / ${mid}`);
+    await V('_set', '빛나는 선', { sb: { ...(await V('_clip', '빛나는 선')).sb, shape: 'text', text: 'HI', size: 200, grow: 0 } });
+    await V('_seek', 1);
+    check('빛나는 선: 글자 테두리 모양도 그림', (await canvasSum(440, 240, 400, 240)) > 400 * 240 * 30);
+    await V('_select', '빛나는 선'); await page.keyboard.press('Delete');
+    // --- 3D 레이어 ---
+    await V('_seek', 0);
+    await page.click('#vAddColor');
+    await V('_setLast', { name: '판3D', tf: { x: 0, y: 0, s: 0.5, r: 0, o: 1, z: 0, rx: 0, ry: 0 } });
+    await V('_seek', 1);
+    const in2d = await V('_pixel', 330, 360), out2d = await V('_pixel', 310, 360);
+    await V('_select', '판3D');
+    await page.click('#vProps [data-sec="video.l3d"] > summary');
+    await page.check('#vProps [data-sec="video.l3d"] input[type=checkbox]');
+    st = await V('_state');
+    check('3D 레이어 켜기(패널)', st.clips.find((c) => c.name === '판3D').l3d === true);
+    check('3D 레이어: 모션에 깊이 Z·X/Y 회전 칸 생김', (await page.locator('#vProps .kfRow span', { hasText: '깊이 Z' }).count()) === 1);
+    const in3d = await V('_pixel', 330, 360), out3d = await V('_pixel', 310, 360);
+    check('3D 레이어(z=0, 회전 0)는 2D와 같은 자리·크기', in3d[2] > 200 && out3d[2] < 30 && in2d[2] > 200 && out2d[2] < 30, `${in3d}/${out3d}`);
+    check('3D 렌더 정보', (await V('_last3d'))?.layers === 1);
+    const camD = (await V('_camPose', {})).pos[2];
+    check('기본 3D 카메라 거리 = (높이/2)/tan(20°) ≈ 989', Math.abs(camD - 989.09) < 0.5, String(camD));
+    await V('_set', '판3D', { tf: { x: 0, y: 0, s: 0.5, r: 0, o: 1, z: 0, rx: 0, ry: 60 } });
+    check('Y 회전 60° → 가로가 좁아짐(가장자리 빔), 가운데는 그대로', (await V('_pixel', 330, 360))[2] < 30 && (await V('_pixel', 640, 360))[2] > 200);
+    await V('_set', '판3D', { tf: { x: 0, y: 0, s: 0.5, r: 0, o: 1, z: 989, rx: 0, ry: 0 } });
+    check('깊이 Z +989(카메라 거리만큼 멀리) → 절반 크기', (await V('_pixel', 400, 360))[2] < 30 && (await V('_pixel', 500, 360))[2] > 200);
+    await V('_set', '판3D', { tf: { x: 0, y: 0, s: 0.5, r: 0, o: 1, z: 0, rx: 0, ry: 0 } });
+    // 거리 순서: 아래 트랙(초록)이 더 가까우면 앞에 보임
+    await page.click('#vAddColor');
+    await V('_setLast', { name: '초록3D', fill: '#00ff00', l3d: true, track: 'V1', tf: { x: 0, y: 0, s: 0.3, r: 0, o: 1, z: -200, rx: 0, ry: 0 } });
+    await V('_set', '판3D', { track: 'V2', fill: '#ff0000' });
+    let pc = await V('_pixel', 640, 360);
+    check('3D 레이어는 트랙 순서가 아니라 거리 순서로 겹침(가까운 초록이 앞)', pc[1] > 200 && pc[0] < 50, pc.join(','));
+    await V('_set', '초록3D', { tf: { x: 0, y: 0, s: 0.3, r: 0, o: 1, z: 200, rx: 0, ry: 0 } });
+    pc = await V('_pixel', 640, 360);
+    check('초록을 멀리 보내면 빨강이 앞(음성 확인)', pc[0] > 200 && pc[1] < 50, pc.join(','));
+    await V('_select', '초록3D'); await page.keyboard.press('Delete');
+    // 3D 카메라
+    await V('_seek', 0);
+    await act('[data-click="vAddCam"]');
+    await V('_set', '3D 카메라', { start: 0, dur: 4 });
+    await V('_seek', 1);
+    check('3D 카메라(기본값) → 화면 그대로', (await V('_pixel', 330, 360))[0] > 200 && (await V('_pixel', 310, 360))[0] < 30 && (await V('_last3d')).cam === true);
+    await V('_set', '3D 카메라', { tf: { x: 0, y: 0, s: 2, r: 0, o: 1, z: 0, rx: 0, ry: 0 } });
+    check('카메라 줌 2배 → 판이 화면을 가득', (await V('_pixel', 40, 360))[0] > 200);
+    await V('_set', '3D 카메라', { tf: { x: 0, y: 0, s: 1, r: 0, o: 1, z: 0, rx: 0, ry: 0 }, anim: { ry: [{ t: 0, v: 0, out: [1 / 3, 1 / 3], in: [2 / 3, 2 / 3] }, { t: 2, v: 70, out: [1 / 3, 1 / 3], in: [2 / 3, 2 / 3] }] } });
+    await V('_seek', 2);
+    check('카메라 키프레임(오빗 Y 0→70°) → 판이 옆으로 보여 좁아짐', (await V('_pixel', 400, 360))[0] < 30 && (await V('_pixel', 640, 360))[0] > 100);
+    await V('_select', '3D 카메라');
+    check('카메라 클립 패널: 불투명 칸 없음·3D 칸 있음', (await page.locator('#vProps .kfRow span', { hasText: '불투명' }).count()) === 0 && (await page.locator('#vProps .kfRow span', { hasText: 'Y 회전' }).count()) === 1);
+    await page.keyboard.press('Delete');
+    // 2D 클립은 카메라 영향 없음
+    // 3D 조명
+    await V('_seek', 1);
+    const unlit = await V('_pixel', 640, 360);
+    await act('[data-click="vAddLight"]');
+    await V('_set', '3D 조명', { start: 0, dur: 4, amb: 0.2, tf: { x: 0, y: 0, s: 1, r: 0, o: 1, z: 2000, rx: 0, ry: 0 } });
+    await V('_seek', 1);
+    const back = await V('_pixel', 640, 360);
+    await V('_set', '3D 조명', { tf: { x: 0, y: 0, s: 1, r: 0, o: 1, z: -600, rx: 0, ry: 0 } });
+    const front = await V('_pixel', 640, 360);
+    check('3D 조명: 뒤에서 비추면 어둡고(주변광만) 앞에서 비추면 밝음', back[0] < unlit[0] * 0.5 && front[0] > back[0] + 80, `${unlit} / ${back} / ${front}`);
+    await V('_select', '3D 조명'); await page.keyboard.press('Delete');
+    await V('_select', '판3D'); await page.keyboard.press('Delete');
+    // --- 트래킹 ---
+    const mv = await page.evaluate(async () => {
+      const c = document.createElement('canvas'); c.width = 640; c.height = 360;
+      const x = c.getContext('2d');
+      const bg = document.createElement('canvas'); bg.width = 640; bg.height = 360; const bx = bg.getContext('2d');
+      bx.fillStyle = '#202830'; bx.fillRect(0, 0, 640, 360);
+      for (let i = 0; i < 400; i++) { bx.fillStyle = `rgb(${30 + (i * 37) % 40},${40 + (i * 53) % 30},${50 + (i * 29) % 30})`; bx.fillRect((i * 97) % 640, 50 + (i * 61) % 310, 6, 6); } // 위쪽 50px 는 무늬 없음(음성 시험용)
+      const rec = new MediaRecorder(c.captureStream(30), { mimeType: 'video/webm;codecs=vp8', videoBitsPerSecond: 4e6 });
+      const chunks = []; rec.ondataavailable = (e) => chunks.push(e.data);
+      const done = new Promise((r) => { rec.onstop = r; });
+      rec.start(100);
+      const t0 = performance.now();
+      await new Promise((res) => { const f = () => { const t = (performance.now() - t0) / 1000; x.drawImage(bg, 0, 0); const px = 120 + 160 * Math.min(t, 2), py = 120 + 50 * Math.min(t, 2); for (let yy = 0; yy < 5; yy++) for (let xx = 0; xx < 5; xx++) { x.fillStyle = [1,0,0,1,1, 0,1,1,0,0, 1,1,0,1,0, 0,0,1,1,1, 1,0,1,0,0][yy * 5 + xx] ? '#ffffff' : '#ff0000'; x.fillRect(px - 20 + xx * 8, py - 20 + yy * 8, 8, 8); } if (t < 2.4) requestAnimationFrame(f); else res(); }; f(); });
+      rec.stop(); await done;
+      return window.__studio.video.importFiles([new File(chunks, 'moving.webm', { type: 'video/webm' })]);
+    });
+    st = await V('_state');
+    const mvc = st.clips.find((c) => c.type === 'video');
+    check('트래킹 시험 영상 넣기', mv === 1 && mvc && mvc.dur > 2, JSON.stringify(mvc));
+    await V('_select', 'moving');
+    await V('_seek', mvc.start + 0.05);
+    // 화면에서 빨강·흰 바둑판 가운데 찾기
+    const redCenter = () => page.evaluate(() => { const d = document.getElementById('vCanvas').getContext('2d').getImageData(0, 0, 1280, 720).data; let sx = 0, sy = 0, n = 0; for (let y = 0; y < 720; y += 2) for (let x = 0; x < 1280; x += 2) { const i = (y * 1280 + x) * 4; if (d[i] > 170 && d[i + 1] < 90 && d[i + 2] < 90) { sx += x; sy += y; n++; } } return n ? { x: sx / n, y: sy / n, n } : null; });
+    const rc0 = await redCenter();
+    check('시험 영상: 움직이는 표식(반복 없는 무늬) 보임', rc0 && rc0.n > 20, JSON.stringify(rc0));
+    await page.click('#vProps [data-sec="video.track"] > summary');
+    // 음성: 무늬 없는 곳에 점 → 분석 거절
+    await page.click('#vTrkAdd');
+    check('추적점 추가 → 점 찍기 모드(십자 커서)', await page.evaluate(() => document.getElementById('vCanvas').classList.contains('picking')));
+    const cr = await page.locator('#vCanvas').boundingBox();
+    const toClient = (p) => ({ x: cr.x + (p.x / 1280) * cr.width, y: cr.y + (p.y / 720) * cr.height });
+    let cp = toClient({ x: 1200, y: 24 });
+    await page.mouse.click(cp.x, cp.y);
+    await page.click('#vProps [data-trk-run="0"]');
+    await page.waitForFunction(() => window.__studio.video._trackResult(), null, { timeout: 30000 });
+    const rFlat = await V('_trackResult');
+    check('무늬 없는 곳의 추적은 바로 멈춤(음성)', rFlat.lost === true && rFlat.frames < 10, JSON.stringify(rFlat));
+    // 양성: 바둑판 위에 점 찍기 → 분석
+    await page.click('#vProps [data-trk-pick="0"]');
+    cp = toClient(rc0);
+    await page.mouse.click(cp.x, cp.y);
+    check('표식 위에 점 찍기 → 점 1개', (await V('_state')).clips.find((c) => c.name === 'moving').trk[0] === 1);
+    await page.click('#vProps [data-trk-run="0"]');
+    await page.waitForFunction(() => !!window.__studio.video._trackResult(), null, { timeout: 90000 });
+    const rOk = await V('_trackResult');
+    const npts = (await V('_state')).clips.find((c) => c.name === 'moving').trk[0];
+    check('앞으로 분석 → 영상 끝까지 따라감', !rOk.lost && rOk.frames > 30 && npts > 30, JSON.stringify(rOk) + ' pts=' + npts);
+    let worst = 0;
+    for (const dt of [0.6, 1.2, 1.8, 2.3]) {
+      if (mvc.start + dt >= mvc.start + mvc.dur) continue;
+      await V('_seek', mvc.start + dt);
+      const rc = await redCenter(), tsn = await V('_trackerScreen', 'moving', 0, mvc.start + dt);
+      worst = Math.max(worst, Math.hypot(rc.x - tsn.x, rc.y - tsn.y));
+    }
+    check('추적 정확도: 실제 표식 위치와 원본 기준 4px 이내(화면 2배 → 8px)', worst < 8, 'worst=' + worst.toFixed(2) + 'px');
+    const pA = await V('_trackerScreen', 'moving', 0, mvc.start + 0.3), pB = await V('_trackerScreen', 'moving', 0, mvc.start + 1.8);
+    check('추적점이 실제로 움직임(오른쪽·아래로)', pB.x - pA.x > 300 && pB.y > pA.y + 60, `${JSON.stringify(pA)} → ${JSON.stringify(pB)}`);
+    // 따라가기: 글자
+    await V('_seek', mvc.start + 0.5);
+    await page.click('#vAddText'); await page.waitForSelector('.modal'); await page.fill('.modal [data-field="text"]', '따라와'); await page.click('.modal [data-ok]');
+    await V('_set', '글자: 따라와', { anim: {}, preset: 'none', start: mvc.start, dur: mvc.dur });
+    await V('_select', '글자: 따라와');
+    await page.click('#vProps [data-sec="video.follow"] > summary');
+    await page.selectOption('#vProps [data-sec="video.follow"] select', { index: 1 });
+    const fo = await V('_followOffset', '글자: 따라와', mvc.start + 1.5), tp = await V('_trackerScreen', 'moving', 0, mvc.start + 1.5);
+    check('글자가 추적점을 따라감', fo && Math.abs(fo.x + 640 - tp.x) < 0.5 && Math.abs(fo.y + 360 - tp.y) < 0.5, JSON.stringify(fo));
+    // 모자이크
+    await V('_set', 'moving', { trkFx: { kind: 'mosaic', w: 120, h: 120, amt: 24, k: 0 } });
+    await V('_set', '글자: 따라와', { follow: null, start: 30 });
+    await V('_seek', mvc.start + 1.2);
+    const tp2 = await V('_trackerScreen', 'moving', 0, mvc.start + 1.2);
+    const distinct = await page.evaluate(([x, y]) => { const d = document.getElementById('vCanvas').getContext('2d').getImageData(Math.round(x) - 40, Math.round(y) - 40, 80, 80).data; const s = new Set(); for (let i = 0; i < d.length; i += 4) s.add(d[i] + ',' + d[i + 1] + ',' + d[i + 2]); return s.size; }, [tp2.x, tp2.y]);
+    check('추적점 모자이크: 그 자리 색이 큰 덩어리로 뭉개짐(색 종류 적음)', distinct <= 25, 'colors=' + distinct);
+    await V('_set', 'moving', { trkFx: { kind: 'none', w: 120, h: 120, amt: 24, k: 0 } });
+    // 흔들림 보정
+    await V('_select', 'moving');
+    await page.check('#vProps [data-sec="video.track"] label:has-text("흔들림 보정") input');
+    const s1 = await V('_trackerScreen', 'moving', 0, mvc.start + 0.4), s2 = await V('_trackerScreen', 'moving', 0, mvc.start + 2.0);
+    const stb = await V('_stab', 'moving', mvc.start + 2.0);
+    check('흔들림 보정: 추적점이 화면에 고정(2px 이내)', Math.hypot(s1.x - s2.x, s1.y - s2.y) < 2, `${JSON.stringify(s1)} ${JSON.stringify(s2)}`);
+    check('흔들림 보정: 빈 가장자리를 가리는 자동 확대 > 1', stb && stb.zoom > 1.1, JSON.stringify(stb && stb.zoom));
+    await V('_set', 'moving', { stab: { on: true, rot: false, zoom: 1 } }); // 확대 없이 보면 표식이 첫 자리에 그대로
+    const s1z = await V('_trackerScreen', 'moving', 0, mvc.start + 0.4);
+    await V('_seek', mvc.start + 2.0);
+    const rcS = await redCenter();
+    check('보정한 화면에서도 표식이 처음 자리 근처', rcS && Math.hypot(rcS.x - s1z.x, rcS.y - s1z.y) < 8, JSON.stringify(rcS) + ' vs ' + JSON.stringify(s1z));
+    // 새로고침 뒤 추적점 유지
+    await page.waitForTimeout(600);
+    await page.reload(); await page.waitForFunction(() => window.__studio && window.__studio.video);
+    await page.waitForFunction(() => window.__studio.video._state().clips.some((c) => c.name === 'moving'), null, { timeout: 8000 }).catch(() => {});
+    const after = (await V('_state')).clips.find((c) => c.name === 'moving');
+    check('새로고침 뒤 추적점·보정 유지', after && after.trk[0] === npts && (await V('_clip', 'moving')).stab.on === true);
+    await page.click('[data-tab="video"]');
+    await V('_select', 'moving'); await V('_seek', mvc.start + 1);
+    await page.screenshot({ path: path.join(OUT, 'shot-track.png') });
+  }
 
   // ==================== ④ 갤러리 ====================
   await page.click('[data-tab="gallery"]');

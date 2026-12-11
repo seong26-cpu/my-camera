@@ -9,6 +9,9 @@ import { BLEND_MODES } from './filters.js';
 import { LUMETRI_DEFAULT, lumetriNeutral, gradePixels, parseCube, lumaToAlpha, analyze, drawWave, drawVector, interpolate, SKIN_ANGLE } from './vfx.js';
 import { decodeMedia, detectSpeech, toTimeline, duckKeys, duckGain, renderMix } from './vaudio.js';
 import { WebmMuxer, opusHead } from './webm.js';
+import { drawParticles, particleParams, PARTICLE_PRESETS, drawSaber, SABER_DEFAULT, SABER_SHAPES } from './vgen.js';
+import { toGray, trackStep, pointAt, setPoint, stabilizeAt, autoZoom, pixelate } from './vtrack.js';
+import { Comp3D } from './v3d.js';
 
 const LS = 'studio.video.project.v1';
 const DB = 'art-studio-video', STORE = 'media';
@@ -36,10 +39,12 @@ const PRESETS = {
   spinIn: { ko: '돌면서 등장', f: () => ({ from: { r: -180, s: 0.3, o: 0 }, to: { r: 0, s: 1, o: 1 }, ease: 'out', span: 0.4 }) },
   drop: { ko: '위에서 떨어지기', f: (P) => ({ from: { y: -P.h * 0.6 }, to: { y: 0 }, ease: 'bounce', span: 0.5 }) },
 };
-const PROPS = [['x', '위치 X', 1], ['y', '위치 Y', 1], ['s', '크기 배율', 0.01], ['r', '회전(도)', 1], ['o', '불투명(0~1)', 0.01]];
+const PROPS = [['x', '위치 X', 1], ['y', '위치 Y', 1], ['s', '크기 배율', 0.01], ['r', '회전(도)', 1], ['o', '불투명(0~1)', 0.01], ['z', '깊이 Z (3D)', 1], ['rx', 'X 회전° (3D)', 1], ['ry', 'Y 회전° (3D)', 1]];
+const PROPS3D = new Set(['z', 'rx', 'ry']);
 const FONTS = [['sans-serif', '고딕'], ['serif', '명조'], ['monospace', '고정폭'], ['cursive', '손글씨'], ['"Malgun Gothic", sans-serif', '맑은 고딕']];
-const BASE = { x: 0, y: 0, s: 1, r: 0, o: 1 };
-const TYPE_ICON = { video: '🎞', image: '🖼', audio: '🎵', text: '🔤', color: '🟦' };
+const BASE = { x: 0, y: 0, s: 1, r: 0, o: 1, z: 0, rx: 0, ry: 0 };
+const TYPE_ICON = { video: '🎞', image: '🖼', audio: '🎵', text: '🔤', color: '🟦', particles: '✨', saber: '⚔', camera: '🎥', light: '💡' };
+const TRK_FX = [['none', '없음'], ['mosaic', '모자이크 (얼굴·번호판 가리기)'], ['blur', '흐리게'], ['bar', '검은 상자']];
 const MATTES = [['none', '없음'], ['alpha', 'Alpha 매트 (위 트랙 모양대로 보이기)'], ['alphaInv', 'Alpha 반전 매트 (위 트랙 모양만 뚫기)'], ['luma', 'Luma 매트 (위 트랙 밝은 곳만)'], ['lumaInv', 'Luma 반전 매트 (위 트랙 어두운 곳만)']];
 const INTERP = [['sample', '프레임 샘플링 (반복)'], ['blend', '프레임 혼합 (겹쳐 섞기)'], ['flow', '광학 흐름 (움직임 추정, 느림)']];
 const TOOLS = { select: '선택 도구(V): 끌어 옮기기 · 양 끝 끌어 자르기(빈틈 남김)', ripple: '리플 편집(B): 양 끝을 자르면 같은 트랙 뒤 클립이 따라와 빈틈이 안 생깁니다', rolling: '롤링 편집(N): 붙어 있는 두 클립의 경계를 끌면 한쪽이 줄고 한쪽이 늘어납니다(전체 길이 그대로)', slip: '밀어 넣기·Slip(Y): 클립을 끌면 자리·길이는 그대로, 원본에서 보이는 부분만 바뀝니다', razor: '자르기 칼(C): 클립을 누른 곳에서 나눕니다' };
@@ -161,6 +166,10 @@ export function initVideo(app) {
     c.tf = { ...BASE, ...(c.tf || {}) }; c.anim = c.anim || {}; c.lum = { ...LUMETRI_DEFAULT, ...(c.lum || {}) };
     c.fx = { hue: 0, blur: 0, grayscale: 0, sepia: 0, ...(c.fx || {}) };
     c.matte = c.matte || 'none'; c.interp = c.interp || 'sample'; c.role = c.role || ''; c.duck = c.duck || [];
+    c.trackers = c.trackers || []; c.stab = { on: false, rot: false, zoom: 0, ...(c.stab || {}) }; c.trkFx = { kind: 'none', w: 160, h: 160, amt: 16, k: 0, ...(c.trkFx || {}) };
+    c.l3d = !!c.l3d; c.follow = c.follow || null;
+    if (c.type === 'particles') c.pt = { ...particleParams((c.pt && c.pt.preset) || 'snow'), ...(c.pt || {}) };
+    if (c.type === 'saber') c.sb = { ...SABER_DEFAULT, ...(c.sb || {}) };
     if (!c.track) c.track = kindOfType(c.type) === 'a' ? 'A1' : 'V1';
   }
   function easeKey(k, ease, side) {
@@ -275,8 +284,12 @@ export function initVideo(app) {
       fx: { hue: 0, blur: 0, grayscale: 0, sepia: 0 }, lum: { ...LUMETRI_DEFAULT },
       text: c.text ?? '', font: 'sans-serif', size: 72, color: '#ffffff', stroke: '#000000', strokeW: 4, box: '#000000', boxA: 0, bold: true, typewriter: false, align: 'center',
       fill: c.fill || '#3355ff',
+      trackers: [], stab: { on: false, rot: false, zoom: 0 }, trkFx: { kind: 'none', w: 160, h: 160, amt: 16, k: 0 }, l3d: false, follow: null,
+      lightI: 1, amb: 0.3,
       ...c,
     };
+    if (n.type === 'particles') n.pt = { ...particleParams((c.pt && c.pt.preset) || 'snow'), ...(c.pt || {}) };
+    if (n.type === 'saber') n.sb = { ...SABER_DEFAULT, ...(c.sb || {}) };
     if (!trackOf(n.track)) { while (!trackOf(n.track)) addTrack(kindOfType(n.type)); }
     return n;
   }
@@ -389,24 +402,97 @@ export function initVideo(app) {
     if (c.type === 'video' && m.el.readyState < 2) return null;
     return m.el;
   }
-  function drawClip(x, c, local, src, comp) {
+  // ---------- 트래킹 좌표 ----------
+  const srcTime = (c, local) => c.trimIn + local * c.speed;
+  function frameTime(c, local) { // 화면에 실제로 보이는 원본 프레임의 가운데 시각(추적점이 보이는 그림과 딱 맞게)
+    const m = mediaOf(c); const fs = c.srcFps || (m && m.fps) || 30;
+    return (Math.floor(srcTime(c, local) * fs + 1e-6) + 0.5) / fs;
+  }
+  function dispSize(c) { // 클립 안쪽 좌표계에서 원본 영상이 차지하는 크기(화면에 맞춤)
+    const m = mediaOf(c); const sw = (m && m.w) || P.w, sh = (m && m.h) || P.h; const k = Math.min(P.w / sw, P.h / sh);
+    return { dw: sw * k, dh: sh * k };
+  }
+  function trackerLocal(c, k, local) {
+    const tk = c.trackers && c.trackers[k]; if (!tk || !tk.pts.length) return null;
+    const p = pointAt(tk.pts, frameTime(c, local)); const { dw, dh } = dispSize(c);
+    return { x: (p.u - 0.5) * dw, y: (p.v - 0.5) * dh };
+  }
+  const stabZoomCache = new Map();
+  function stabFor(c, local) {
+    if (!c.stab || !c.stab.on || !c.trackers[0] || !c.trackers[0].pts.length) return null;
+    const A = c.trackers[0].pts, B = c.stab.rot && c.trackers[1] && c.trackers[1].pts.length ? c.trackers[1].pts : null;
+    const { dw, dh } = dispSize(c);
+    const L = (pts, ts) => { const p = pointAt(pts, ts); return { x: (p.u - 0.5) * dw, y: (p.v - 0.5) * dh }; };
+    const ref = A[0][0], ts = frameTime(c, local);
+    const st = stabilizeAt(L(A, ref), L(A, ts), B ? L(B, ref) : null, B ? L(B, ts) : null);
+    let zoom = c.stab.zoom;
+    if (!zoom) {
+      const key = `${c.id}:${A.length}:${B ? B.length : 0}:${A[A.length - 1][0]}`;
+      if (!stabZoomCache.has(key)) stabZoomCache.set(key, autoZoom(A.map((p) => stabilizeAt(L(A, ref), L(A, p[0]), B ? L(B, ref) : null, B ? L(B, p[0]) : null)), dw, dh));
+      zoom = stabZoomCache.get(key);
+    }
+    return { ...st, zoom };
+  }
+  /** 클립 안쪽 좌표 → 화면 좌표 행렬. flat = 3D 레이어용(위치·회전·크기 없이 가운데) */
+  function clipMatrix(c, local, tr, flat = false) {
+    let M = new DOMMatrix();
+    if (!flat) M = M.translate(P.w / 2 + tr.x, P.h / 2 + tr.y).rotate(tr.r).scale(tr.s, tr.s);
+    else M = M.translate(P.w / 2, P.h / 2);
+    const st = stabFor(c, local);
+    if (st) M = M.scale(st.zoom, st.zoom).translate(st.ax, st.ay).rotate((st.rot * 180) / Math.PI).translate(-st.nx, -st.ny);
+    return M;
+  }
+  /** 다른 클립의 추적점을 따라가기: 시각 T 에서 그 점의 화면 위치 - 화면 가운데 */
+  function followOffset(c, T) {
+    if (!c.follow) return null;
+    const s = P.clips.find((x) => x.id === c.follow.clip); if (!s) return null;
+    const local = clamp(T - s.start, 0, s.dur);
+    const p = trackerLocal(s, c.follow.k || 0, local); if (!p) return null;
+    const M = clipMatrix(s, local, transformAt(s, local));
+    const q = M.transformPoint(new DOMPoint(p.x, p.y));
+    return { x: q.x - P.w / 2, y: q.y - P.h / 2 };
+  }
+  function trackerScreen(c, k, local) {
+    const p = trackerLocal(c, k, local); if (!p) return null;
+    const q = clipMatrix(c, local, transformAt(c, local)).transformPoint(new DOMPoint(p.x, p.y));
+    return { x: q.x, y: q.y };
+  }
+  function applyTrkFx(x, c, local) {
+    const f = c.trkFx; if (!f || f.kind === 'none') return;
+    const q = trackerScreen(c, f.k || 0, local); if (!q) return;
+    const x0 = q.x - f.w / 2, y0 = q.y - f.h / 2;
+    x.save(); x.setTransform(1, 0, 0, 1, 0, 0); x.globalAlpha = 1; x.globalCompositeOperation = 'source-over'; x.filter = 'none';
+    if (f.kind === 'mosaic') {
+      const xa = Math.max(0, Math.floor(x0)), ya = Math.max(0, Math.floor(y0)), w = Math.min(P.w, Math.ceil(x0 + f.w)) - xa, h = Math.min(P.h, Math.ceil(y0 + f.h)) - ya;
+      if (w > 0 && h > 0) { const img = x.getImageData(xa, ya, w, h); pixelate(img, 0, 0, w, h, f.amt); x.putImageData(img, xa, ya); }
+    } else if (f.kind === 'blur') {
+      x.beginPath(); x.rect(x0, y0, f.w, f.h); x.clip(); x.filter = `blur(${f.amt}px)`; x.drawImage(x.canvas, 0, 0);
+    } else if (f.kind === 'bar') { x.fillStyle = '#000'; x.fillRect(x0, y0, f.w, f.h); }
+    x.restore();
+  }
+  function drawClip(x, c, local, src, comp, flat = false) {
     const tr = transformAt(c, local);
+    if (!flat) { const fo = c.type !== 'particles' && followOffset(c, c.start + local); if (fo) { tr.x += fo.x; tr.y += fo.y; } }
     if (tr.o <= 0 || !src) return;
     x.save();
-    x.globalAlpha = tr.o;
+    x.globalAlpha = flat ? 1 : tr.o;
     x.globalCompositeOperation = comp;
     x.filter = fxString(c.fx);
-    x.translate(P.w / 2 + tr.x, P.h / 2 + tr.y);
-    x.rotate((tr.r * Math.PI) / 180);
-    x.scale(tr.s, tr.s);
+    const M = clipMatrix(c, local, tr, flat);
+    x.transform(M.a, M.b, M.c, M.d, M.e, M.f);
     if (c.type === 'video' || c.type === 'image') {
       const sw = src.videoWidth || src.naturalWidth || src.width || P.w, sh = src.videoHeight || src.naturalHeight || src.height || P.h;
       const k = Math.min(P.w / sw, P.h / sh); // 화면에 맞춤(잘림 없음)
       x.drawImage(src, (-sw * k) / 2, (-sh * k) / 2, sw * k, sh * k);
     } else if (c.type === 'text') drawText(x, c, local);
     else if (c.type === 'color') { x.fillStyle = c.fill; x.fillRect(-P.w / 2, -P.h / 2, P.w, P.h); }
+    else if (c.type === 'particles') {
+      const em = c.follow ? (bl) => followOffset(c, c.start + bl) : null;
+      lastParticleCount = drawParticles(x, c.pt, local, P.w, P.h, em);
+    } else if (c.type === 'saber') drawSaber(x, c.sb, local);
     x.restore();
   }
+  let lastParticleCount = 0;
   const activeOn = (track, time) => onTrack(track).filter((c) => time >= c.start && time < c.start + c.dur);
   const trackAbove = (id) => 'V' + (tnum(id) + 1);
   const trackBelow = (id) => 'V' + (tnum(id) - 1);
@@ -425,18 +511,71 @@ export function initVideo(app) {
     }
     return x;
   }
+  const comp3d = new Comp3D();
+  let warned3d = false;
+  function render3D(group, time, frames) {
+    const layersIn = [];
+    group.forEach((c, i) => {
+      const local = time - c.start;
+      const tr = transformAt(c, local);
+      const fo = followOffset(c, time); if (fo) { tr.x += fo.x; tr.y += fo.y; }
+      const cv = comp3d.layerCanvas(i, P.w, P.h);
+      const x = cv.getContext('2d', { willReadFrequently: true });
+      x.setTransform(1, 0, 0, 1, 0, 0); x.globalAlpha = 1; x.globalCompositeOperation = 'source-over'; x.filter = 'none'; x.clearRect(0, 0, P.w, P.h);
+      drawClip(x, c, local, srcOf(c, frames), 'source-over', true);
+      if (!lumetriNeutral(c.lum)) { const img = x.getImageData(0, 0, P.w, P.h); gradePixels(img.data, c.lum, c.lum.lutId ? media.get(c.lum.lutId)?.lut : null); x.putImageData(img, 0, 0); }
+      layersIn.push({ i, x: tr.x, y: tr.y, z: tr.z, rx: tr.rx, ry: tr.ry, r: tr.r, s: tr.s, o: tr.o });
+    });
+    const cams = vTracks().flatMap((tr) => (tr.hide ? [] : activeOn(tr.id, time).filter((c) => c.type === 'camera')));
+    const camC = cams[cams.length - 1];
+    const cam = camC ? transformAt(camC, time - camC.start) : null;
+    const lights = vTracks().flatMap((tr) => (tr.hide ? [] : activeOn(tr.id, time).filter((c) => c.type === 'light'))).map((L) => { const v = transformAt(L, time - L.start); return { x: v.x, y: v.y, z: v.z, color: L.fill, intensity: (L.lightI ?? 1) * v.o, amb: L.amb ?? 0.3 }; });
+    const out = comp3d.render(P.w, P.h, layersIn, cam, lights, lights.length ? Math.max(...lights.map((l) => l.amb)) : 1);
+    if (!out) { // WebGL 이 없으면 2D 로 대신 그림
+      if (!warned3d) { warned3d = true; toast('이 기기는 WebGL 이 없어 3D 레이어를 평면으로 그립니다', 4000); }
+      group.forEach((c) => drawClip(ctx, c, time - c.start, srcOf(c, frames), c.blend || 'source-over'));
+      return;
+    }
+    ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1; ctx.filter = 'none'; ctx.drawImage(out, 0, 0); ctx.restore();
+    last3d = { layers: layersIn.length, cam: !!camC, lights: lights.length };
+  }
+  let last3d = null;
+  const nonVisual = (c) => c.type === 'camera' || c.type === 'light';
+  // 추적점 표시(편집 화면에만 — 내보내기·스코프에는 안 들어감)
+  function drawTrackOverlay(time) {
+    const c = sel(); if (!c || c.type !== 'video' || !c.trackers.length) return;
+    if (time < c.start || time >= c.start + c.dur) return;
+    const local = time - c.start;
+    ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.filter = 'none';
+    c.trackers.forEach((tk, k) => {
+      const col = k ? '#ff3df0' : '#29f0ff';
+      const M = clipMatrix(c, local, transformAt(c, local)); const { dw, dh } = dispSize(c);
+      ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath();
+      const ts = srcTime(c, local);
+      tk.pts.filter((p) => Math.abs(p[0] - ts) < 2).forEach((p, i) => { const q = M.transformPoint(new DOMPoint((p[1] - 0.5) * dw, (p[2] - 0.5) * dh)); if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y); });
+      ctx.stroke();
+      const q = trackerScreen(c, k, local); if (!q) return;
+      ctx.beginPath(); ctx.arc(q.x, q.y, 14, 0, 6.283); ctx.moveTo(q.x - 22, q.y); ctx.lineTo(q.x + 22, q.y); ctx.moveTo(q.x, q.y - 22); ctx.lineTo(q.x, q.y + 22); ctx.stroke();
+      ctx.fillStyle = col; ctx.font = 'bold 16px sans-serif'; ctx.fillText(tk.name || `추적점 ${k + 1}`, q.x + 18, q.y - 16);
+    });
+    ctx.restore();
+  }
   function draw(time = t, opts = {}) {
     const frames = opts.frames || null;
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1; ctx.filter = 'none';
     ctx.fillStyle = P.bg; ctx.fillRect(0, 0, P.w, P.h);
     ctx.restore();
+    let group = [];
+    const flush = () => { if (group.length) { render3D(group, time, frames); group = []; } };
     for (const tr of vTracks()) {
       if (tr.hide) continue;
       for (const c of activeOn(tr.id, time)) {
-        if (isMatteSource(c, time)) continue;
+        if (nonVisual(c) || isMatteSource(c, time)) continue;
+        if (c.l3d) { group.push(c); continue; } // 이어진 3D 레이어끼리 한 공간에서 함께 그림
+        flush();
         const needLayer = !lumetriNeutral(c.lum) || hasMatte(c);
-        if (!needLayer) { drawClip(ctx, c, time - c.start, srcOf(c, frames), c.blend || 'source-over'); continue; }
+        if (!needLayer) { drawClip(ctx, c, time - c.start, srcOf(c, frames), c.blend || 'source-over'); applyTrkFx(ctx, c, time - c.start); continue; }
         const L = renderLayer(0, c, time, frames);
         if (hasMatte(c)) {
           const ms = matteSourceFor(c, time);
@@ -446,11 +585,14 @@ export function initVideo(app) {
           L.drawImage(layers[1], 0, 0);
           L.globalCompositeOperation = 'source-over';
         }
+        applyTrkFx(L, c, time - c.start);
         ctx.save(); ctx.globalCompositeOperation = c.blend || 'source-over'; ctx.drawImage(layers[0], 0, 0); ctx.restore();
       }
     }
+    flush();
     if (!opts.noScopes) updateScopes();
     if (zebra && !opts.clean) drawZebra();
+    if (!opts.clean && !exporting) drawTrackOverlay(time);
     $('vTime').textContent = `${time.toFixed(2)}s / ${totalDur().toFixed(2)}s`;
     const tc = $('vTC'); if (document.activeElement !== tc) tc.value = fmtTC(time);
     const ph = $('vPlayhead'); if (ph) ph.style.left = (time * pps) + 'px';
@@ -510,7 +652,7 @@ export function initVideo(app) {
       let done = false;
       const fin = () => { if (done) return; done = true; el.removeEventListener('seeked', fin); res(); };
       el.addEventListener('seeked', fin);
-      setTimeout(fin, 2000);
+      setTimeout(fin, 10000); // 큐(색인) 없는 WebM 은 되감기가 느릴 수 있다
       el.currentTime = time;
     });
   }
@@ -810,13 +952,17 @@ export function initVideo(app) {
     bar.dataset.id = c.id;
     bar.style.left = (c.start * pps) + 'px'; bar.style.width = Math.max(6, c.dur * pps) + 'px';
     const label = c.type === 'text' ? (c.text || '글자').split('\n')[0] : c.name;
-    bar.textContent = label;
+    bar.textContent = (['particles', 'saber', 'camera', 'light'].includes(c.type) || c.l3d ? TYPE_ICON[c.type] + ' ' : '') + label;
     const info = [];
     if (c.speed !== 1) info.push(`${+c.speed.toFixed(2)}×${c.interp === 'flow' ? ' 광학흐름' : c.interp === 'blend' ? ' 혼합' : ''}`);
     if (c.role) info.push(c.role === 'dialogue' ? '🗣 대사' : '🎵 음악');
     if (hasMatte(c)) info.push('◩ 매트');
     if (!lumetriNeutral(c.lum)) info.push('🎨');
     if (Object.keys(c.anim).length) info.push('◆');
+    if (c.l3d) info.push('🧊 3D');
+    if (c.trackers && c.trackers.some((tk) => tk.pts.length)) info.push('📍');
+    if (c.stab && c.stab.on) info.push('보정');
+    if (c.follow) info.push('🔗');
     if (info.length) { const sp = document.createElement('span'); sp.className = 'sp'; sp.textContent = info.join(' · '); bar.appendChild(sp); }
     if (c.duck && c.duck.length) { // 더킹 볼륨 선
       const NS = 'http://www.w3.org/2000/svg';
@@ -1019,7 +1165,83 @@ export function initVideo(app) {
         field('타자기 효과', check(c.typewriter, (v) => { c.typewriter = v; }))));
     }
     if (c.type === 'color') box.append(sec('color', '🟦 단색', true, field('색', color(c.fill, (v) => { c.fill = v; }))));
-    if (c.type !== 'audio') {
+    if (c.type === 'particles') {
+      const pt = c.pt;
+      const pr = (label, key, min, max, step) => field(label, range(pt[key], min, max, step, (v) => { pt[key] = v; }));
+      box.append(sec('particles', '✨ 파티클', true,
+        field('종류', select(pt.preset, Object.entries(PARTICLE_PRESETS).map(([k, v]) => [k, v.ko]), (v) => { c.pt = { ...particleParams(v), amount: pt.amount, speedK: pt.speedK, sizeK: pt.sizeK, lifeK: pt.lifeK, ex: pt.ex, ey: pt.ey, ew: pt.ew, seed: pt.seed, prewarm: pt.prewarm }; c.name = PARTICLE_PRESETS[v].ko.replace(/^\S+\s/, '') + ' 파티클'; })),
+        pr('양(배)', 'amount', 0.1, 5, 0.1), pr('빠르기(배)', 'speedK', 0.1, 4, 0.1), pr('크기(배)', 'sizeK', 0.2, 5, 0.1), pr('수명(배)', 'lifeK', 0.2, 4, 0.1),
+        field('색 1', color(pt.color, (v) => { pt.color = v; })), field('색 2', color(pt.color2, (v) => { pt.color2 = v; })),
+        pr('바람(→+)', 'wind', -300, 300, 5), pr('중력(↓+)', 'gravity', -600, 900, 10),
+        pr('나오는 곳 X', 'ex', -1, 1, 0.01), pr('나오는 곳 Y', 'ey', -1, 1, 0.01), pr('나오는 폭(배)', 'ew', 0, 3, 0.05),
+        field('무작위 씨앗', num(pt.seed, 1, 9999, 1, (v) => { pt.seed = Math.round(v); })), field('처음부터 가득', check(pt.prewarm, (v) => { pt.prewarm = v; })),
+        hint('입자는 시간만으로 계산되어 어느 프레임으로 건너뛰어도 같은 모양입니다(내보내기와 화면이 같음). [트래킹 ▸ 따라가기]를 고르면 나오는 곳이 추적점을 따라갑니다.')));
+    }
+    if (c.type === 'saber') {
+      const sb = c.sb;
+      const sr = (label, key, min, max, step) => field(label, range(sb[key], min, max, step, (v) => { sb[key] = v; }));
+      const txt = document.createElement('input'); txt.value = sb.text; txt.addEventListener('input', () => { sb.text = txt.value.slice(0, 40); redraw(); }); txt.addEventListener('change', commit);
+      box.append(sec('saber', '⚔ 빛나는 선 (Saber 스타일)', true,
+        field('모양', select(sb.shape, SABER_SHAPES, (v) => { sb.shape = v; })),
+        sb.shape === 'text' && field('글자', txt), sb.shape === 'text' && sr('글자 크기', 'size', 20, 400, 1),
+        (sb.shape === 'line' || sb.shape === 'wave') && sr('시작 X', 'x1', -P.w, P.w, 1), (sb.shape === 'line' || sb.shape === 'wave') && sr('시작 Y', 'y1', -P.h, P.h, 1),
+        (sb.shape === 'line' || sb.shape === 'wave') && sr('끝 X', 'x2', -P.w, P.w, 1), (sb.shape === 'line' || sb.shape === 'wave') && sr('끝 Y', 'y2', -P.h, P.h, 1),
+        sb.shape === 'wave' && sr('물결 높이', 'wave', 0, 200, 1),
+        sb.shape === 'rect' && sr('가로', 'w', 10, P.w * 1.5, 1), sb.shape === 'rect' && sr('세로', 'h', 10, P.h * 1.5, 1), sb.shape === 'circle' && sr('반지름', 'rad', 5, P.h, 1),
+        field('속 색(심)', color(sb.core, (v) => { sb.core = v; })), field('빛 색', color(sb.glow, (v) => { sb.glow = v; })),
+        sr('굵기', 'width', 1, 40, 0.5), sr('빛 번짐(배)', 'glowSize', 0.2, 4, 0.05), sr('밝기', 'intensity', 0, 3, 0.05), sr('깜빡임', 'flicker', 0, 1, 0.01),
+        sr('그려지는 시간(초, 0=바로)', 'grow', 0, 10, 0.1), sr('시작 위치(0~1)', 'start', 0, 1, 0.01), sr('끝 위치(0~1)', 'end', 0, 1, 0.01),
+        hint('위치·회전·크기 키프레임과 트래킹 따라가기도 쓸 수 있습니다. 상용 Saber 플러그인이 아니라 비슷한 빛 효과를 직접 그린 것입니다.')));
+    }
+    if (c.type === 'camera') box.append(sec('camera', '🎥 3D 카메라', true,
+      hint('3D 레이어(✓ 3D 레이어로 켠 클립)만 이 카메라로 보입니다. 아래 [모션] 칸: X·Y = 옆·위아래로 옮기기(팬), 깊이 Z = 앞으로 다가가기(돌리), X·Y 회전 = 가운데를 보며 돌기(오빗), 회전 = 기울이기, 크기 배율 = 줌. 키프레임으로 카메라 움직임을 만드세요.')));
+    if (c.type === 'light') box.append(sec('light', '💡 3D 조명', true,
+      field('빛 색', color(c.fill, (v) => { c.fill = v; })), field('세기', range(c.lightI, 0, 4, 0.05, (v) => { c.lightI = v; })), field('주변광(그림자 쪽 밝기)', range(c.amb, 0, 1, 0.01, (v) => { c.amb = v; })),
+      hint('조명이 있으면 3D 레이어가 빛 방향에 따라 밝고 어둡게 보입니다. 위치는 [모션] 칸의 X·Y·깊이 Z.')));
+    if (c.type === 'video') {
+      const trkList = c.trackers.map((tk, k) => {
+        const row = document.createElement('div'); row.className = 'row trkRow';
+        const lab = document.createElement('span'); lab.textContent = `${k ? '🟣' : '🔵'} ${tk.name || '추적점 ' + (k + 1)} · 점 ${tk.pts.length}개`;
+        const pick = document.createElement('button'); pick.textContent = trackPick && trackPick.k === k && trackPick.id === c.id ? '화면을 누르세요…' : '📍 점 찍기'; pick.dataset.trkPick = k;
+        pick.addEventListener('click', () => startPick(c, k));
+        const run = document.createElement('button'); run.textContent = trackJob && trackJob.id === c.id && trackJob.k === k ? '⏹ 멈춤' : '▶ 앞으로 분석'; run.dataset.trkRun = k;
+        run.addEventListener('click', () => (trackJob ? (trackJob.cancel = true) : analyzeTracker(c, k)));
+        const del = document.createElement('button'); del.textContent = '🗑'; del.title = '이 추적점 지우기';
+        del.addEventListener('click', () => { c.trackers.splice(k, 1); commit(); });
+        row.append(lab, pick, run, del);
+        return row;
+      });
+      const addTk = document.createElement('button'); addTk.textContent = '＋ 추적점 추가'; addTk.disabled = c.trackers.length >= 2; addTk.id = 'vTrkAdd';
+      addTk.addEventListener('click', () => { c.trackers.push({ name: '추적점 ' + (c.trackers.length + 1), pts: [], fast: false }); commit(); startPick(c, c.trackers.length - 1); });
+      const fast = c.trackers[0] ? field('빠른 움직임(넓게 찾기)', check(!!c.trackers[0].fast, (v) => { c.trackers.forEach((tk) => { tk.fast = v; }); })) : null;
+      box.append(sec('track', '📍 트래킹·흔들림 보정', false,
+        hint('① 추적점 추가 → 화면에서 따라갈 곳(무늬·모서리가 뚜렷한 곳)을 누름 → ② ▶ 앞으로 분석. 점은 재생 위치부터 클립 끝까지 따라갑니다.'),
+        ...trkList, addTk, fast,
+        field('흔들림 보정', check(c.stab.on, (v) => { c.stab.on = v; })),
+        field('회전도 보정(추적점 2개)', check(c.stab.rot, (v) => { c.stab.rot = v; })),
+        field('확대(0=자동)', num(c.stab.zoom, 0, 2, 0.01, (v) => { c.stab.zoom = v; })),
+        hint('보정은 추적점 1의 첫 위치에 화면을 고정하고, 비는 가장자리는 확대로 가립니다.'),
+        field('추적점에 효과', select(c.trkFx.kind, TRK_FX, (v) => { c.trkFx.kind = v; })),
+        field('효과 가로 px', num(c.trkFx.w, 10, P.w, 1, (v) => { c.trkFx.w = v; })), field('효과 세로 px', num(c.trkFx.h, 10, P.h, 1, (v) => { c.trkFx.h = v; })),
+        field('모자이크·흐림 세기', range(c.trkFx.amt, 2, 60, 1, (v) => { c.trkFx.amt = v; })),
+        hint('글자·사진·파티클·빛나는 선이 이 점을 따라가게 하려면 그 클립을 고르고 [트래킹 따라가기]에서 이 점을 고르세요.')));
+    }
+    if (c.type !== 'audio' && c.type !== 'video' && !nonVisual(c)) {
+      const opts = [['', '따라가지 않음']];
+      P.clips.filter((x) => x.type === 'video' && x.trackers && x.trackers.length).forEach((x) => x.trackers.forEach((tk, k) => opts.push([`${x.id}:${k}`, `${x.name} · ${tk.name || '추적점 ' + (k + 1)}`])));
+      box.append(sec('follow', '🔗 트래킹 따라가기', false,
+        field('따라갈 추적점', select(c.follow ? `${c.follow.clip}:${c.follow.k}` : '', opts, (v) => { if (!v) { c.follow = null; return; } const [id, k] = v.split(':'); c.follow = { clip: id, k: +k }; c.tf.x = 0; c.tf.y = 0; delete c.anim.x; delete c.anim.y; })),
+        hint(opts.length > 1 ? '고르면 이 클립의 가운데가 추적점에 붙습니다. 위치 X·Y 값은 점에서 떨어진 거리로 쓰입니다.' : '먼저 영상 클립에서 [트래킹·흔들림 보정]으로 추적점을 만드세요.')));
+    }
+    if (c.type !== 'audio' && !nonVisual(c)) box.append(sec('l3d', '🧊 3D 레이어', false,
+      field('3D 레이어로', check(c.l3d, (v) => { c.l3d = v; })),
+      hint('켜면 [모션]에 깊이 Z·X 회전·Y 회전이 생기고 3D 카메라·조명(효과 메뉴)의 영향을 받습니다. 이어진 3D 레이어끼리 거리 순서로 겹칩니다. 3D 레이어에는 블렌드 모드·트랙 매트가 적용되지 않습니다.')));
+    if (nonVisual(c)) {
+      const keep = c.type === 'camera' ? PROPS.filter(([k]) => k !== 'o') : PROPS.filter(([k]) => ['x', 'y', 'z', 'o'].includes(k));
+      box.append(sec('motion', '✥ 모션 (키프레임)', true, ...keep.map(([pr, label, step]) => kfRow(c, pr, c.type === 'light' && pr === 'o' ? '세기 배율' : label, step)),
+        hint('⏱ = 키프레임 켜기 · 곡선은 [그래프 에디터]에서 · F9 = Easy Ease')));
+    }
+    if (c.type !== 'audio' && !nonVisual(c)) {
       const L = c.lum;
       const lr = (label, key, min, max, step = 1) => field(label, range(L[key], min, max, step, (v) => { L[key] = v; }));
       const lutBtn = document.createElement('label'); lutBtn.className = 'btn'; lutBtn.textContent = L.lutId ? `LUT: ${L.lutName}` : '.cube LUT 불러오기';
@@ -1035,7 +1257,7 @@ export function initVideo(app) {
         reset,
         hint('스코프(📊)를 펴 놓고 맞추면 밝기·색 치우침을 숫자로 볼 수 있습니다.')));
       box.append(sec('motion', '✥ 모션 (키프레임)', false,
-        ...PROPS.map(([pr, label, step]) => kfRow(c, pr, label, step)),
+        ...PROPS.filter(([pr]) => c.l3d || !PROPS3D.has(pr)).map(([pr, label, step]) => kfRow(c, pr, label, step)),
         field('모션 프리셋', select(PRESETS[c.preset] ? c.preset : 'none', Object.entries(PRESETS).map(([key, p]) => [key, p.ko]), (v) => applyPreset(c, v))),
         field('흔들기(위글) px', range(c.wiggle, 0, 60, 1, (v) => { c.wiggle = v; })),
         hint('⏱ = 그 속성에 키프레임 켜기 · 값 칸을 바꾸면 지금 위치의 키가 바뀝니다 · 곡선은 [그래프 에디터]에서 · F9 = Easy Ease')));
@@ -1306,7 +1528,111 @@ export function initVideo(app) {
   $('vTC').addEventListener('keydown', (e) => { if (e.key === 'Enter') { const v = parseTC(e.target.value); if (isFinite(v)) { stop(); seek(v); e.target.blur(); } else toast('예: 1.2 · 0:01.2 · 00:00:01:06'); } });
   $('vTC').addEventListener('change', (e) => { const v = parseTC(e.target.value); if (isFinite(v)) seek(v); });
   $('vZoom').addEventListener('input', (e) => { pps = +e.target.value; renderTimeline(); });
-  canvas.addEventListener('click', () => (playing ? stop() : play()));
+  canvas.addEventListener('click', (e) => {
+    if (trackPick) { placePick(e); return; }
+    playing ? stop() : play();
+  });
+
+  // ---------- 효과 넣기 (파티클·빛나는 선·3D 카메라·조명) ----------
+  function addGen(type, extra) {
+    const dur = 5;
+    const c = addClip({ type, dur, start: t, track: freeTrack('v', t, dur), ...extra });
+    if (type === 'saber') { c.blend = 'screen'; commit(); }
+    if (!app.ui.panel) app.toggleUI('panel');
+    return c;
+  }
+  on('vAddParticles', async () => {
+    const v = await dialog({ title: '✨ 파티클 넣기', fields: [{ id: 'preset', label: '종류', type: 'select', options: Object.entries(PARTICLE_PRESETS).map(([k, p]) => [k, p.ko]), value: 'snow' }] });
+    if (!v) return;
+    addGen('particles', { name: PARTICLE_PRESETS[v.preset].ko.replace(/^\S+\s/, '') + ' 파티클', pt: particleParams(v.preset) });
+  });
+  on('vAddSaber', async () => {
+    const v = await dialog({ title: '⚔ 빛나는 선 넣기', fields: [{ id: 'shape', label: '모양', type: 'select', options: SABER_SHAPES, value: 'line' }, { id: 'glow', label: '빛 색', type: 'color', value: '#2a8cff' }, { id: 'text', label: '글자(글자 테두리일 때)', value: 'NEON' }] });
+    if (!v) return;
+    addGen('saber', { name: '빛나는 선', sb: { ...SABER_DEFAULT, shape: v.shape, glow: v.glow, text: (v.text || 'NEON').slice(0, 40) } });
+  });
+  on('vAddCam', () => {
+    const c = addGen('camera', { name: '3D 카메라' });
+    if (!P.clips.some((x) => x.l3d)) toast('3D 카메라를 넣었습니다. 움직일 클립을 골라 [🧊 3D 레이어]를 켜세요', 4000);
+    return c;
+  });
+  on('vTrackHelp', () => dialog({ title: '📍 트래킹·흔들림 보정', okText: '닫기', html: '<ol class="hint"><li>영상 클립을 고르고 오른쪽 [📍 트래킹·흔들림 보정] 칸을 폅니다.</li><li>[＋ 추적점 추가] → 미리보기에서 따라갈 곳(무늬·모서리·글자처럼 뚜렷한 곳)을 누릅니다.</li><li>[▶ 앞으로 분석] — 재생 위치부터 클립 끝까지 따라갑니다. 놓치면 그 자리에서 점을 다시 찍고 이어서 분석하세요. <kbd>Esc</kbd> = 멈춤.</li><li>쓰기: ⓐ [추적점에 효과] 모자이크·흐림·검은 상자 ⓑ 글자·사진·파티클·빛나는 선을 고르고 [🔗 트래킹 따라가기] ⓒ [흔들림 보정] 켜기(추적점 2개면 회전도 보정).</li></ol>' }));
+  on('vAddLight', () => addGen('light', { name: '3D 조명', fill: '#ffffff', lightI: 1, amb: 0.3, tf: { ...BASE, x: -300, y: -250, z: -400 } }));
+
+  // ---------- 트래킹: 점 찍기·분석 ----------
+  let trackPick = null, trackJob = null;
+  function startPick(c, k) {
+    if (playing) stop();
+    trackPick = { id: c.id, k };
+    canvas.classList.add('picking');
+    toast('미리보기 화면에서 따라갈 곳(무늬·모서리가 뚜렷한 곳)을 누르세요', 4000);
+    renderProps();
+  }
+  function placePick(e) {
+    const c = P.clips.find((x) => x.id === trackPick.id); const k = trackPick.k;
+    trackPick = null; canvas.classList.remove('picking');
+    if (!c || !c.trackers[k]) { renderProps(); return; }
+    if (t < c.start || t >= c.start + c.dur) { toast('재생 위치를 이 클립 위로 옮긴 뒤 점을 찍으세요'); renderProps(); return; }
+    const r = canvas.getBoundingClientRect();
+    const sx = ((e.clientX - r.left) / r.width) * P.w, sy = ((e.clientY - r.top) / r.height) * P.h;
+    putPoint(c, k, sx, sy);
+  }
+  function putPoint(c, k, sx, sy) { // 화면 좌표 → 원본 좌표(u, v)로 저장
+    const local = t - c.start;
+    const M = clipMatrix(c, local, transformAt(c, local)).inverse();
+    const q = M.transformPoint(new DOMPoint(sx, sy));
+    const { dw, dh } = dispSize(c);
+    const u = q.x / dw + 0.5, v = q.y / dh + 0.5;
+    if (u < 0 || u > 1 || v < 0 || v > 1) { toast('영상 밖입니다. 영상 위를 누르세요'); renderProps(); return false; }
+    const m = mediaOf(c); const fs = c.srcFps || (m && m.fps) || 30;
+    const ts = (Math.floor(srcTime(c, local) * fs + 1e-6) + 0.5) / fs; // 보이는 프레임의 가운데 시각
+    c.trackers[k].pts = setPoint(c.trackers[k].pts, ts, u, v);
+    commit();
+    toast('점을 찍었습니다. ▶ 앞으로 분석을 누르세요');
+    return true;
+  }
+  async function analyzeTracker(c, k) {
+    const m = mediaOf(c), tk = c.trackers[k];
+    if (!m || !m.el || !tk) return;
+    if (playing) stop();
+    const fs = c.srcFps || m.fps || 30;
+    const local = clamp(t - c.start, 0, c.dur);
+    let f = Math.floor(srcTime(c, local) * fs + 1e-6);
+    const fEnd = Math.floor(Math.min(m.dur, srcTime(c, c.dur)) * fs - 1e-6);
+    const at = (fr) => (fr + 0.5) / fs;
+    const p0 = tk.pts.length ? pointAt(tk.pts, at(f)) : null;
+    if (!p0) { toast('먼저 📍 점 찍기로 따라갈 곳을 고르세요'); return; }
+    trackJob = { id: c.id, k, cancel: false };
+    lastTrackResult = null;
+    renderProps();
+    const bar = $('vProgress'); bar.hidden = false; bar.value = 0;
+    let prev = toGray(await grab(m, at(f)));
+    let x = p0.u * prev.w, y = p0.v * prev.h;
+    tk.pts = setPoint(tk.pts, at(f), p0.u, p0.v);
+    const opt = { patch: Math.round(prev.w / 64), search: Math.round(prev.w / (tk.fast ? 10 : 20)) };
+    let n = 0, lost = null;
+    const total = Math.max(1, fEnd - f);
+    try {
+      while (f < fEnd && !trackJob.cancel) {
+        f++;
+        const cur = toGray(await grab(m, at(f)));
+        const r = trackStep(prev, cur, x, y, opt);
+        if (r.flat) { lost = '무늬가 없는 곳이라 따라갈 수 없습니다. 모서리·글자처럼 뚜렷한 곳을 고르세요'; break; }
+        if (r.score < 0.6) { lost = `${at(f).toFixed(2)}초(원본)에서 점을 놓쳤습니다(가려짐·흐림·너무 빠름). 거기서 점을 다시 찍고 이어서 분석하세요`; break; }
+        x = r.x; y = r.y; prev = cur; n++;
+        tk.pts.push([+at(f).toFixed(4), +(x / cur.w).toFixed(5), +(y / cur.h).toFixed(5)]);
+        if (n % 5 === 0) { bar.value = (n / total) * 100; lastTrackScore = r.score; await new Promise((res) => setTimeout(res, 0)); }
+      }
+    } finally {
+      bar.hidden = true;
+      const cancelled = trackJob.cancel;
+      trackJob = null;
+      commit();
+      toast(lost || (cancelled ? `분석을 멈췄습니다 (${n}프레임)` : `추적 완료: ${n}프레임`), lost ? 5000 : 2500);
+      lastTrackResult = { frames: n, lost: !!lost, cancelled };
+    }
+  }
+  let lastTrackScore = 0, lastTrackResult = null;
 
   window.addEventListener('keydown', (e) => {
     if (currentTab() !== 'video' || typing(e) || document.querySelector('.modalBack')) return;
@@ -1329,7 +1655,7 @@ export function initVideo(app) {
     else if (k === 'y') setTool('slip');
     else if (k === 'c') setTool('razor');
     else if (k === 'delete' || k === 'backspace') { e.preventDefault(); remove(e.shiftKey); }
-    else if (k === 'escape') { selId = null; renderTimeline(); renderProps(); renderGraph(); }
+    else if (k === 'escape') { if (trackJob) { trackJob.cancel = true; return; } if (trackPick) { trackPick = null; canvas.classList.remove('picking'); renderProps(); return; } selId = null; renderTimeline(); renderProps(); renderGraph(); }
     else if (k === 'home') { stop(); seek(0); }
     else if (k === 'end') { stop(); seek(totalDur()); }
     else if (k === 'arrowright') { e.preventDefault(); stop(); seek(Math.round((t + step) * 1e4) / 1e4); }
@@ -1365,7 +1691,7 @@ export function initVideo(app) {
 
   return {
     importFiles, addMediaBlob, exportVideo, autoDuck,
-    _state: () => ({ clips: P.clips.map((c) => ({ name: c.name, type: c.type, track: c.track, start: +c.start.toFixed(3), dur: +c.dur.toFixed(3), trimIn: +c.trimIn.toFixed(3), speed: c.speed, interp: c.interp, kf: Object.keys(c.anim).length > 0, preset: c.preset, matte: c.matte, role: c.role, duck: (c.duck || []).length })), tracks: P.tracks.map((x) => x.id), t, w: P.w, h: P.h, fps: P.fps, sel: sel()?.name || null, undo: undo.length, playing, exporting: !!exporting, total: totalDur(), tool }),
+    _state: () => ({ clips: P.clips.map((c) => ({ name: c.name, type: c.type, track: c.track, start: +c.start.toFixed(3), dur: +c.dur.toFixed(3), trimIn: +c.trimIn.toFixed(3), speed: c.speed, interp: c.interp, kf: Object.keys(c.anim).length > 0, preset: c.preset, matte: c.matte, role: c.role, duck: (c.duck || []).length, l3d: !!c.l3d, follow: c.follow ? c.follow.k : null, trk: (c.trackers || []).map((tk) => tk.pts.length) })), tracks: P.tracks.map((x) => x.id), t, w: P.w, h: P.h, fps: P.fps, sel: sel()?.name || null, undo: undo.length, playing, exporting: !!exporting, total: totalDur(), tool }),
     _select: (name) => { const c = P.clips.find((x) => x.name === name); selId = c ? c.id : null; renderTimeline(); renderProps(); renderGraph(); },
     _seek: (x) => { stop(); return seek(x); },
     _pixel: (x, y) => [...ctx.getImageData(x, y, 1, 1).data],
@@ -1381,6 +1707,15 @@ export function initVideo(app) {
     _graph: () => ({ prop: G.prop, sel: G.sel, mode: G.mode }),
     _vfx: { interpolate },
     _gain: (name, local) => clipGain(P.clips.find((x) => x.name === name), local),
+    _particles: () => lastParticleCount,
+    _last3d: () => last3d,
+    _putPoint: (name, k, sx, sy) => { const c = P.clips.find((x) => x.name === name); return putPoint(c, k, sx, sy); },
+    _analyze: (name, k) => analyzeTracker(P.clips.find((x) => x.name === name), k),
+    _trackResult: () => lastTrackResult,
+    _trackerScreen: (name, k, time) => { const c = P.clips.find((x) => x.name === name); return trackerScreen(c, k, time - c.start); },
+    _followOffset: (name, time) => followOffset(P.clips.find((x) => x.name === name), time),
+    _stab: (name, time) => { const c = P.clips.find((x) => x.name === name); return stabFor(c, time - c.start); },
+    _camPose: (cam) => { const p = Comp3D.camPose(P.w, P.h, cam); return { pos: p.pos.toArray().map((v) => +v.toFixed(2)), fov: +p.fov.toFixed(3) }; },
     _graphPt: (i) => { const g = gGeom(); const k = g.keys[i]; const r = gc.getBoundingClientRect(); return k ? { x: r.left + g.tx(k.t), y: r.top + g.vy(k.v) } : null; },
   };
 }

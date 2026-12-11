@@ -3,10 +3,12 @@ import * as THREE from 'three';
 import { OrbitControls } from '../vendor/three/OrbitControls.js';
 import { TransformControls } from '../vendor/three/TransformControls.js';
 import { toast, download, stamp, typing, currentTab, onTab, showTab, saveImageDialog, canGzip, gzip, readMaybeGzip, dialog } from './util.js';
+import { GLTFLoader } from '../vendor/three/GLTFLoader.js';
+import { clone as skeletonClone } from '../vendor/three/SkeletonUtils.js';
 import { buildPerson, applyPose, readPose, presetPose, JOINTS, MIRROR, POSES, DEFAULT_BODY } from './person.js';
 
 const AUTOSAVE = 'studio.scene.v1';
-const TYPE_KO = { box: '상자', sphere: '구', cylinder: '원기둥', cone: '원뿔', plane: '판', person: '사람', light: '조명', image: '이미지 판', text: '글자' };
+const TYPE_KO = { box: '상자', sphere: '구', cylinder: '원기둥', cone: '원뿔', plane: '판', person: '사람', light: '조명', image: '이미지 판', text: '글자', model: '3D 모델' };
 // 물체 모션(반복 움직임): 저장된 위치를 바꾸지 않고 그릴 때만 더한다
 export const MOTIONS = { none: '없음', spin: '빙글빙글 돌기', bob: '위아래 둥실', pulse: '커졌다 작아졌다', swing: '좌우 흔들기', orbit: '원 그리며 돌기', bounce: '통통 튀기' };
 const FONTS = { sans: 'sans-serif', serif: 'serif', mono: 'monospace', cursive: 'cursive' };
@@ -148,6 +150,79 @@ export function initScene(app) {
   }
   function renderNow() { poseForRender(camera); renderer.render(scene, camera); unpose(); }
 
+  // ---------- GLB 3D 모델 ----------
+  // 파일은 브라우저 저장소(IndexedDB)에 두고 장면에는 번호만 적는다. 장면 파일로 저장할 때는 모델도 함께 넣는다.
+  const MDB = 'art-studio-scene', MSTORE = 'models';
+  let mdb = null;
+  const mdbReady = new Promise((res) => {
+    try {
+      const rq = indexedDB.open(MDB, 1);
+      rq.onupgradeneeded = () => rq.result.createObjectStore(MSTORE, { keyPath: 'id' });
+      rq.onsuccess = () => { mdb = rq.result; res(mdb); };
+      rq.onerror = () => res(null);
+    } catch { res(null); }
+  });
+  const mOp = async (mode, fn) => { const d = await mdbReady; if (!d) return null; return new Promise((res, rej) => { const tx = d.transaction(MSTORE, mode); const r = fn(tx.objectStore(MSTORE)); tx.oncomplete = () => res(r && r.result); tx.onerror = () => rej(tx.error); }); };
+  const modelBlobs = new Map(); // id → Blob (메모리)
+  const modelCache = new Map(); // id → Promise<{ scene, animations }>
+  function parseGlb(buf) {
+    return new Promise((res, rej) => {
+      try { new GLTFLoader().parse(buf, '', res, (e) => rej(e)); } catch (e) { rej(e); }
+    });
+  }
+  function glbError(e) {
+    const m = String((e && e.message) || e);
+    if (/draco/i.test(m)) return 'Draco 압축 모델은 아직 못 읽습니다(압축 없이 .glb 로 내보내 주세요)';
+    if (/meshopt|KTX2|basisu/i.test(m)) return '특수 압축(meshopt·KTX2) 모델은 아직 못 읽습니다';
+    if (/fetch|load|uri|Failed/i.test(m)) return '외부 파일(.bin·텍스처)을 따로 쓰는 .gltf 는 못 읽습니다 — 한 파일짜리 .glb 로 저장해 주세요';
+    return '모델을 읽을 수 없습니다: ' + m.slice(0, 80);
+  }
+  function getModel(id) {
+    if (!modelCache.has(id)) {
+      modelCache.set(id, (async () => {
+        let blob = modelBlobs.get(id);
+        if (!blob) { const r = await mOp('readonly', (st) => st.get(id)); blob = r && r.blob; if (blob) modelBlobs.set(id, blob); }
+        if (!blob) throw new Error('missing');
+        return parseGlb(await blob.arrayBuffer());
+      })());
+      modelCache.get(id).catch(() => modelCache.delete(id));
+    }
+    return modelCache.get(id);
+  }
+  const mixers = new Set();
+  function attachModel(o, d) {
+    getModel(d.modelId).then((gl) => {
+      if (!objs.includes(o) && !o.userData.pendingCreate) return;
+      const inner = skeletonClone(gl.scene);
+      inner.scale.setScalar(d.fit || 1);
+      if (d.off) inner.position.fromArray(d.off);
+      inner.traverse((m) => { m.userData.shared = true; if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } });
+      o.add(inner);
+      o.userData.model = inner;
+      o.userData.anims = gl.animations.map((a) => a.name || '동작');
+      if (gl.animations.length) {
+        const mixer = new THREE.AnimationMixer(inner);
+        o.userData.mixer = mixer; mixers.add(mixer);
+        o.userData.clips = gl.animations;
+        playModelAnim(o);
+      }
+      o.userData.loaded = true;
+      if (o === selected) syncProps();
+    }).catch(() => {
+      const ph = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0xff3355, wireframe: true }));
+      ph.position.y = 0.5; o.add(ph); o.userData.missing = true;
+      if (o === selected) syncProps();
+    });
+  }
+  function playModelAnim(o) {
+    const mx = o.userData.mixer; if (!mx) return;
+    mx.stopAllAction();
+    const name = o.userData.anim;
+    const clip = (o.userData.clips || []).find((a, i) => (a.name || '동작') === name || String(i) === name);
+    if (clip) { const act = mx.clipAction(clip); act.play(); }
+    mx.timeScale = o.userData.animSpeed ?? 1;
+  }
+
   function create(d) {
     const color = d.color || COLORS[(seq - 1) % COLORS.length];
     let o;
@@ -197,6 +272,15 @@ export function initScene(app) {
         m.dispose();
         break;
       }
+      case 'model': {
+        o = new THREE.Group();
+        o.userData.modelId = d.modelId; o.userData.anim = d.anim || ''; o.userData.animSpeed = d.animSpeed ?? 1;
+        o.userData.fit = d.fit || 1; o.userData.off = d.off || [0, 0, 0];
+        o.userData.pendingCreate = true;
+        m.dispose();
+        attachModel(o, d);
+        break;
+      }
       default: throw new Error('unknown type ' + d.type);
     }
     o.userData.type = d.type;
@@ -234,6 +318,7 @@ export function initScene(app) {
     if (u.type === 'light') d.intensity = u.light.intensity;
     if (u.type === 'image') { d.image = u.image; d.aspect = u.aspect; }
     if (u.type === 'text') d.text = { ...u.text };
+    if (u.type === 'model') { d.modelId = u.modelId; d.anim = u.anim; d.animSpeed = u.animSpeed; d.fit = u.fit; d.off = u.off; }
     if (u.motion && u.motion.type !== 'none') d.motion = { ...u.motion };
     if (u.type === 'person') { d.body = { ...u.inner.userData.body }; d.pose = readPose(u.inner); d.preset = u.preset; d.color = d.body.shirt; }
     return d;
@@ -247,7 +332,8 @@ export function initScene(app) {
     };
   }
   function disposeObj(o) {
-    o.traverse((m) => { if (m.geometry) m.geometry.dispose(); if (m.material) { if (m.material.map) m.material.map.dispose(); m.material.dispose(); } if (m.isLight && m.dispose) m.dispose(); });
+    if (o.userData.mixer) { o.userData.mixer.stopAllAction(); mixers.delete(o.userData.mixer); }
+    o.traverse((m) => { if (m.userData.shared) return; if (m.geometry) m.geometry.dispose(); if (m.material) { if (m.material.map) m.material.map.dispose(); m.material.dispose(); } if (m.isLight && m.dispose) m.dispose(); });
   }
   function clearAll() {
     select(null);
@@ -301,7 +387,7 @@ export function initScene(app) {
 
   // ---------- 선택 ----------
   function materialOf(o) {
-    if (o.userData.type === 'light' || o.userData.type === 'person') return null;
+    if (o.userData.type === 'light' || o.userData.type === 'person' || o.userData.type === 'model') return null;
     let m = null; o.traverse((c) => { if (!m && c.isMesh) m = c.material; }); return m;
   }
   function select(o) {
@@ -322,7 +408,17 @@ export function initScene(app) {
     const m = materialOf(o);
     const isLight = o.userData.type === 'light', isImg = o.userData.type === 'image';
     $('oRough').parentElement.hidden = !m || isImg; $('oMetal').parentElement.hidden = !m || isImg;
-    $('oColor').parentElement.hidden = isImg;
+    $('oColor').parentElement.hidden = isImg || o.userData.type === 'model';
+    const isModel = o.userData.type === 'model';
+    $('oModelBox').hidden = !isModel;
+    if (isModel) {
+      const sel = $('oAnim'); sel.innerHTML = '';
+      const names = o.userData.anims || [];
+      [['', names.length ? '(멈춤)' : '(동작 없음)'], ...names.map((n) => [n, n])].forEach(([v, t]) => { const op = document.createElement('option'); op.value = v; op.textContent = t; sel.appendChild(op); });
+      sel.value = o.userData.anim || ''; sel.disabled = !names.length;
+      $('oAnimSpeed').value = Math.round((o.userData.animSpeed ?? 1) * 100);
+      $('oModelInfo').textContent = o.userData.missing ? '⚠ 모델 파일이 이 브라우저에 없습니다. 장면 파일(모델 포함)로 다시 불러오세요.' : o.userData.loaded ? `동작 ${names.length}개` : '읽는 중…';
+    }
     $('oIntensityRow').hidden = !isLight;
     if (m) { $('oRough').value = Math.round(m.roughness * 100); $('oMetal').value = Math.round(m.metalness * 100); }
     if (isLight) $('oIntensity').value = Math.round(o.userData.light.intensity);
@@ -732,6 +828,7 @@ export function initScene(app) {
       const u = o.userData;
       let noun;
       if (u.type === 'image') noun = `a backdrop image (${o.name})`;
+      else if (u.type === 'model') noun = `a 3D model (${o.name})`;
       else if (u.type === 'text') noun = `3D text "${u.text.text.replace(/\s+/g, ' ')}"`;
       else {
         const sz = new THREE.Box3().setFromObject(o).getSize(new THREE.Vector3());
@@ -783,6 +880,48 @@ export function initScene(app) {
     toast('이미지를 3D 판으로 넣었습니다. 배경처럼 뒤로 옮겨 보세요');
     return o;
   }
+  async function importModel(file) {
+    const name = file.name.replace(/\.[^.]+$/, '').slice(0, 30);
+    if (file.size > 80 * 1024 * 1024) { toast('80MB 넘는 모델은 너무 커서 넣지 않습니다'); return null; }
+    let gl;
+    try { gl = await parseGlb(await file.arrayBuffer()); } catch (e) { toast(glbError(e), 5000); return null; }
+    const id = 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const blob = new Blob([await file.arrayBuffer()], { type: 'model/gltf-binary' });
+    modelBlobs.set(id, blob);
+    modelCache.set(id, Promise.resolve(gl));
+    try { await mOp('readwrite', (st) => st.put({ id, blob, name })); } catch { toast('저장 공간이 부족해 새로고침하면 모델이 사라질 수 있습니다. [💾 장면 저장]으로 파일에 저장하세요', 5000); }
+    // 크기 맞추기: 가장 긴 변 = 2 (바닥에 세움)
+    const box = new THREE.Box3().setFromObject(gl.scene), size = box.getSize(new THREE.Vector3());
+    const fit = +(2 / Math.max(1e-6, size.x, size.y, size.z)).toFixed(5);
+    const c = box.getCenter(new THREE.Vector3());
+    const off = [-c.x * fit, -box.min.y * fit, -c.z * fit].map((v) => +v.toFixed(5));
+    const o = add('model', { modelId: id, name, fit, off, anim: gl.animations.length ? (gl.animations[0].name || '동작') : '' });
+    toast(`3D 모델 '${name}'을 넣었습니다${gl.animations.length ? ` · 동작 ${gl.animations.length}개` : ''}`, 3000);
+    return o;
+  }
+  $('sGlb').addEventListener('change', async (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) await importModel(f); });
+  $('oAnim').addEventListener('change', (e) => { if (selected?.userData.type !== 'model') return; selected.userData.anim = e.target.value; playModelAnim(selected); commit(); });
+  $('oAnimSpeed').addEventListener('input', (e) => { if (selected?.userData.mixer) { selected.userData.animSpeed = +e.target.value / 100; selected.userData.mixer.timeScale = selected.userData.animSpeed; } });
+  $('oAnimSpeed').addEventListener('change', (e) => { if (selected?.userData.type === 'model') { selected.userData.animSpeed = +e.target.value / 100; commit(); } });
+  // 장면 파일에 모델 넣기/꺼내기
+  async function modelsForSave() {
+    const ids = [...new Set(objs.filter((o) => o.userData.type === 'model').map((o) => o.userData.modelId))];
+    const out = {};
+    for (const id of ids) {
+      let b = modelBlobs.get(id);
+      if (!b) { const r = await mOp('readonly', (st) => st.get(id)); b = r && r.blob; }
+      if (b) out[id] = await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(b); });
+    }
+    return out;
+  }
+  async function modelsFromFile(models) {
+    for (const [id, url] of Object.entries(models || {})) {
+      if (typeof url !== 'string' || !url.startsWith('data:')) continue;
+      const b = await (await fetch(url)).blob();
+      modelBlobs.set(id, b); modelCache.delete(id);
+      try { await mOp('readwrite', (st) => st.put({ id, blob: b, name: id })); } catch { /* 메모리에만 */ }
+    }
+  }
   $('sImg').addEventListener('change', async (e) => {
     const f = e.target.files[0]; e.target.value = '';
     if (!f) return;
@@ -791,14 +930,17 @@ export function initScene(app) {
 
   // ---------- 저장·불러오기 ----------
   $('sSave').addEventListener('click', async () => {
-    const text = JSON.stringify(serialize());
+    const data = serialize();
+    const models = await modelsForSave();
+    if (Object.keys(models).length) data.models = models;
+    const text = JSON.stringify(data);
     if ($('sGz').checked && canGzip) { download(await gzip(text), `scene-${stamp()}.json.gz`); toast('압축해서 저장했습니다 (.json.gz)'); }
     else download(new Blob([text], { type: 'application/json' }), `scene-${stamp()}.json`);
   });
   $('sLoad').addEventListener('change', async (e) => {
     const f = e.target.files[0]; e.target.value = '';
     if (!f) return;
-    try { load(JSON.parse(await readMaybeGzip(f))); commit(); toast('장면을 불러왔습니다'); }
+    try { const data = JSON.parse(await readMaybeGzip(f)); await modelsFromFile(data.models); delete data.models; load(data); commit(); toast('장면을 불러왔습니다'); }
     catch (err) { toast('불러오기 실패: ' + err.message, 4000); }
   });
   $('sNew').addEventListener('click', () => {
@@ -838,7 +980,8 @@ export function initScene(app) {
   onTab((t) => { if (t === 'scene') requestAnimationFrame(resize); });
   renderer.setAnimationLoop(() => {
     const now = performance.now();
-    if (motionOn) mt += Math.min(0.1, (now - lastNow) / 1000);
+    const dt = Math.min(0.1, (now - lastNow) / 1000);
+    if (motionOn) { mt += dt; for (const mx of mixers) mx.update(dt); }
     lastNow = now;
     if (currentTab() !== 'scene') return; // 다른 탭에서는 쉬어서 배터리 절약
     orbit.update();
@@ -876,6 +1019,8 @@ export function initScene(app) {
     _posed: (name) => { const o = objs.find((x) => x.name === name); if (!o) return null; poseForRender(camera); const r = { p: o.position.toArray().map((v) => +v.toFixed(3)), r: o.rotation.toArray().slice(0, 3).map((v) => +v.toFixed(3)), s: o.scale.toArray().map((v) => +v.toFixed(3)) }; unpose(); return r; },
     _objData: (name) => { const o = objs.find((x) => x.name === name); return o ? serializeOne(o) : null; },
     _lastRecording: () => lastRecording,
+    _model: (name) => { const o = objs.find((x) => x.name === name); if (!o) return null; let meshes = 0; o.traverse((m) => { if (m.isMesh) meshes++; }); return { loaded: !!o.userData.loaded, missing: !!o.userData.missing, anims: o.userData.anims || [], anim: o.userData.anim, meshes, size: new THREE.Box3().setFromObject(o).getSize(new THREE.Vector3()).toArray().map((v) => +v.toFixed(3)), playing: !!(o.userData.mixer && o.userData.mixer._actions.some((a) => a.isRunning())), innerPos: o.userData.model ? o.userData.model.children[0]?.position.toArray().map((v) => +v.toFixed(3)) : null }; },
+    _importModel: async (b64, name) => { const bin = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0)); return !!(await importModel(new File([bin], name))); },
     _textAspect: () => { const m = selected?.children[0]; return m?.material?.map ? +(m.material.map.image.width / m.material.map.image.height).toFixed(2) : null; },
     _clip: () => clip && clip.name,
     _preset: () => selected?.userData.preset || null,
