@@ -60,7 +60,7 @@ export async function initGallery(app) {
     count.textContent = items.length ? `(${items.length})` : '';
     grid.innerHTML = '';
     if (!items.length) {
-      grid.innerHTML = '<p class="empty">아직 담긴 그림이 없습니다. 캔버스·3D·생성 화면에서 ⭐/📸/✨ 결과가 여기에 모입니다.</p>';
+      grid.innerHTML = '<p class="empty">아직 담긴 그림이 없습니다. 캔버스·3D·영상 화면에서 ⭐/📸 결과가 여기에 모입니다.</p>';
       return;
     }
     for (const it of items) {
@@ -82,7 +82,6 @@ export async function initGallery(app) {
       b('💾', () => download(it.blob, `art-${it.kind || 'img'}-${it.id}.${it.blob.type.includes('jpeg') ? 'jpg' : 'png'}`));
       b('🗑', () => { if (confirm('이 그림을 지울까요?')) remove(it.id); });
       b('🎬 영상으로', async () => { await app.video.addMediaBlob(it.blob, it.prompt ? it.prompt.slice(0, 20) : '갤러리', 'image'); showTab('video'); });
-      if (it.prompt && app.gen) b('📝 문장 다시 쓰기', () => { app.gen.usePrompt(it.prompt, it.seed); showTab('gen'); });
       card.append(img, meta, row);
       grid.appendChild(card);
     }

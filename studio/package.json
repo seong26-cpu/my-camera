@@ -1,11 +1,11 @@
 {
   "name": "art-studio",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "scripts": {
     "build:local": "node build-local.mjs",
-    "test": "node tests/e2e.cjs && node tests/e2e.cjs --local && node tests/e2e.cjs --offline",
-    "release": "node build-local.mjs && node tests/e2e.cjs && node tests/e2e.cjs --local && node tests/e2e.cjs --offline"
+    "test": "node tests/e2e.cjs && node tests/e2e.cjs --local",
+    "release": "node build-local.mjs && node tests/e2e.cjs && node tests/e2e.cjs --local"
   },
   "devDependencies": {
     "esbuild": "0.24.0"

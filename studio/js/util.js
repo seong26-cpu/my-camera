@@ -1,6 +1,5 @@
 // 공용 도구 (탭·알림·파일)
-export const VERSION = 'v0.2.0';
-export const OFFLINE = globalThis.__OFFLINE__ === true; // 오프라인 전용판(빌드 때 true)
+export const VERSION = 'v0.3.0';
 
 let toastTimer = 0;
 export function toast(msg, ms = 2600) {

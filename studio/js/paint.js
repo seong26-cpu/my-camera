@@ -779,6 +779,7 @@ export function initPaint(app) {
   on('eCut', cutSel); on('eCopy', () => copySel() && toast('복사했습니다')); on('ePaste', paste); on('eDelete', deleteSel);
   on('eAll', selectAll); on('eNone', deselect); on('eFill', fillSel); on('eCrop', cropSel);
   on('iRotR', () => rotateCanvas(90)); on('iRotL', () => rotateCanvas(-90)); on('iRot180', () => rotateCanvas(180));
+  on('pFit', () => fit());
   on('iFlipH', () => flipLayer(true)); on('iFlipV', () => flipLayer(false)); on('iResize', resizeDialog);
 
   // ---------- 가져오기·내보내기 ----------

@@ -2,11 +2,14 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../vendor/three/OrbitControls.js';
 import { TransformControls } from '../vendor/three/TransformControls.js';
-import { toast, download, stamp, typing, currentTab, onTab, showTab, saveImageDialog, canGzip, gzip, readMaybeGzip, OFFLINE } from './util.js';
+import { toast, download, stamp, typing, currentTab, onTab, showTab, saveImageDialog, canGzip, gzip, readMaybeGzip, dialog } from './util.js';
 import { buildPerson, applyPose, readPose, presetPose, JOINTS, MIRROR, POSES, DEFAULT_BODY } from './person.js';
 
 const AUTOSAVE = 'studio.scene.v1';
-const TYPE_KO = { box: '상자', sphere: '구', cylinder: '원기둥', cone: '원뿔', plane: '판', person: '사람', light: '조명', image: '이미지 판' };
+const TYPE_KO = { box: '상자', sphere: '구', cylinder: '원기둥', cone: '원뿔', plane: '판', person: '사람', light: '조명', image: '이미지 판', text: '글자' };
+// 물체 모션(반복 움직임): 저장된 위치를 바꾸지 않고 그릴 때만 더한다
+export const MOTIONS = { none: '없음', spin: '빙글빙글 돌기', bob: '위아래 둥실', pulse: '커졌다 작아졌다', swing: '좌우 흔들기', orbit: '원 그리며 돌기', bounce: '통통 튀기' };
+const FONTS = { sans: 'sans-serif', serif: 'serif', mono: 'monospace', cursive: 'cursive' };
 const COLORS = ['#e07a5f', '#3d85c6', '#81b29a', '#f2cc8f', '#9b5de5', '#f15bb5', '#00bbf9', '#8d99ae'];
 const UNDO_MAX = 50;
 
@@ -72,6 +75,79 @@ export function initScene(app) {
   }
   function shadowAll(o) { o.traverse((m) => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } }); }
 
+  // 글자: 캔버스에 그린 글자를 판에 붙이고, 뒤로 층을 쌓아 두께를 흉내 낸다(한글 포함, 인터넷 글꼴 없음)
+  function textTexture(t) {
+    const lines = String(t.text || '글자').split('\n').slice(0, 8);
+    const px = 128, font = `${t.bold ? 'bold ' : ''}${px}px ${FONTS[t.font] || 'sans-serif'}`;
+    const c = document.createElement('canvas'), x = c.getContext('2d');
+    x.font = font;
+    const pad = 24, lh = px * 1.2;
+    const w = Math.min(4096, Math.ceil(Math.max(...lines.map((l) => x.measureText(l).width), px)) + pad * 2);
+    const h = Math.ceil(lines.length * lh) + pad * 2;
+    c.width = w; c.height = h;
+    x.font = font; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.lineJoin = 'round';
+    lines.forEach((l, i) => {
+      const y = pad + lh * (i + 0.5);
+      if (t.outline) { x.strokeStyle = '#000'; x.lineWidth = px * 0.12; x.strokeText(l, w / 2, y); }
+      x.fillStyle = '#fff'; x.fillText(l, w / 2, y);
+    });
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+    return { tex, aspect: w / h, lines: lines.length };
+  }
+  function buildText(o, t, color) {
+    o.children.slice().forEach((m) => { o.remove(m); m.geometry.dispose(); if (m.material.map && !m.userData.shared) m.material.map.dispose(); m.material.dispose(); });
+    const { tex, lines } = textTexture(t);
+    const hgt = 0.5 * lines + 0.2, wid = hgt * (tex.image.width / tex.image.height);
+    const geo = new THREE.PlaneGeometry(wid, hgt);
+    const front = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex, color, transparent: true, alphaTest: 0.35, side: THREE.DoubleSide, roughness: 0.5 }));
+    o.add(front);
+    const n = Math.max(0, Math.min(30, Math.round(t.depth || 0))); // 두께 = 층 수(1층 0.01)
+    const back = new THREE.Color(color).multiplyScalar(0.55);
+    for (let i = 1; i <= n; i++) {
+      const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex, color: back, transparent: true, alphaTest: 0.35, side: THREE.DoubleSide, roughness: 0.6 }));
+      m.position.z = -i * 0.01; m.userData.shared = true; m.userData.depthLayer = true;
+      o.add(m);
+    }
+    o.userData.textH = hgt;
+  }
+
+  function normMotion(m) {
+    const t = m && MOTIONS[m.type] ? m.type : 'none';
+    const num = (v, d, lo, hi) => (isFinite(+v) ? Math.min(hi, Math.max(lo, +v)) : d);
+    return { type: t, speed: num(m?.speed, 1, 0.1, 5), amt: num(m?.amt, 1, 0.1, 3), phase: num(m?.phase, 0, 0, 1) };
+  }
+  // t초에서의 모션을 물체에 더한다(호출 뒤 원래대로 되돌려야 함)
+  function applyMotion(o, m, t) {
+    const w = 2 * Math.PI * 0.5 * m.speed, a = m.amt, x = w * t + m.phase * 2 * Math.PI;
+    switch (m.type) {
+      case 'spin': o.rotation.y += w * t * 0.5; break; // 속도 1 = 4초에 한 바퀴
+      case 'bob': o.position.y += Math.sin(x) * 0.25 * a; break;
+      case 'pulse': o.scale.multiplyScalar(1 + 0.15 * a * Math.sin(x)); break;
+      case 'swing': o.rotation.z += Math.sin(x) * 0.35 * a; break;
+      case 'orbit': o.position.x += Math.sin(x) * a; o.position.z += (Math.cos(x) - 1) * a; break;
+      case 'bounce': o.position.y += Math.abs(Math.sin(x)) * 0.6 * a; break;
+    }
+  }
+  let motionOn = true, mt = 0, lastNow = performance.now();
+  const motionSaved = [];
+  function poseForRender(cam) { // 모션·카메라 보기 글자를 잠깐 적용
+    for (const o of objs) {
+      const m = o.userData.motion, bb = o.userData.type === 'text' && o.userData.text.billboard;
+      if ((!m || m.type === 'none') && !bb) continue;
+      if (tc.dragging && o === selected) continue; // 끄는 동안은 멈춤
+      motionSaved.push([o, o.position.clone(), o.rotation.clone(), o.scale.clone()]);
+      if (bb) { const dx = cam.position.x - o.position.x, dz = cam.position.z - o.position.z; o.rotation.set(0, Math.atan2(dx, dz), 0); }
+      if (m && m.type !== 'none') applyMotion(o, m, mt);
+    }
+  }
+  function unpose() {
+    for (const [o, p, r, sc] of motionSaved) { o.position.copy(p); o.rotation.copy(r); o.scale.copy(sc); }
+    motionSaved.length = 0;
+  }
+  function renderNow() { poseForRender(camera); renderer.render(scene, camera); unpose(); }
+
   function create(d) {
     const color = d.color || COLORS[(seq - 1) % COLORS.length];
     let o;
@@ -112,6 +188,15 @@ export function initScene(app) {
         o.userData.image = d.image; o.userData.aspect = aspect;
         break;
       }
+      case 'text': {
+        o = new THREE.Group();
+        const t = { text: '안녕하세요', font: 'sans', bold: true, outline: false, depth: 6, billboard: false, ...(d.text || {}) };
+        o.userData.text = t;
+        buildText(o, t, color);
+        o.position.y = o.userData.textH / 2 + 0.05;
+        m.dispose();
+        break;
+      }
       default: throw new Error('unknown type ' + d.type);
     }
     o.userData.type = d.type;
@@ -121,6 +206,7 @@ export function initScene(app) {
     if (d.p) o.position.fromArray(d.p);
     if (d.r) o.rotation.fromArray(d.r);
     if (d.s) o.scale.fromArray(d.s);
+    o.userData.motion = normMotion(d.motion);
     if (d.type !== 'light') shadowAll(o);
     scene.add(o);
     objs.push(o);
@@ -147,6 +233,8 @@ export function initScene(app) {
     if (m && u.type !== 'image' && u.type !== 'light') { d.rough = +m.roughness.toFixed(2); d.metal = +m.metalness.toFixed(2); }
     if (u.type === 'light') d.intensity = u.light.intensity;
     if (u.type === 'image') { d.image = u.image; d.aspect = u.aspect; }
+    if (u.type === 'text') d.text = { ...u.text };
+    if (u.motion && u.motion.type !== 'none') d.motion = { ...u.motion };
     if (u.type === 'person') { d.body = { ...u.inner.userData.body }; d.pose = readPose(u.inner); d.preset = u.preset; d.color = d.body.shirt; }
     return d;
   }
@@ -240,6 +328,17 @@ export function initScene(app) {
     if (isLight) $('oIntensity').value = Math.round(o.userData.light.intensity);
     $('oPx').value = o.position.x.toFixed(2); $('oPy').value = o.position.y.toFixed(2); $('oPz').value = o.position.z.toFixed(2);
     $('oSx').value = o.scale.x.toFixed(2); $('oSy').value = o.scale.y.toFixed(2); $('oSz').value = o.scale.z.toFixed(2);
+    const isText = o.userData.type === 'text';
+    $('oTextBox').hidden = !isText;
+    if (isText) {
+      $('oRough').parentElement.hidden = true; $('oMetal').parentElement.hidden = true;
+      const t = o.userData.text;
+      $('oText').value = t.text; $('oFont').value = t.font; $('oBold').checked = !!t.bold; $('oOutline').checked = !!t.outline;
+      $('oDepth').value = t.depth; $('oBillboard').checked = !!t.billboard;
+    }
+    const mo = o.userData.motion;
+    $('oMotion').value = mo.type; $('oMotionSpeed').value = Math.round(mo.speed * 100); $('oMotionAmt').value = Math.round(mo.amt * 100);
+    $('oMotionSpeed').disabled = $('oMotionAmt').disabled = mo.type === 'none';
     $('oColor').parentElement.querySelector('span') && ($('oColor').parentElement.querySelector('span').textContent = o.userData.type === 'person' ? '옷 색' : '색');
   }
   $('oName').addEventListener('change', (e) => { if (selected) { selected.name = e.target.value.slice(0, 40) || selected.name; commit(); } });
@@ -248,6 +347,7 @@ export function initScene(app) {
     selected.userData.color = e.target.value;
     if (selected.userData.type === 'light') { selected.userData.light.color.set(e.target.value); selected.children[0].material.color.set(e.target.value); }
     else if (selected.userData.type === 'person') setBody({ shirt: e.target.value }, false);
+    else if (selected.userData.type === 'text') buildText(selected, selected.userData.text, e.target.value);
     else materialOf(selected)?.color.set(e.target.value);
   });
   $('oColor').addEventListener('change', commit);
@@ -267,6 +367,98 @@ export function initScene(app) {
     else selected.scale.setComponent(i, v);
     syncProps(); commit();
   }));
+  // ---------- 글자 ----------
+  function setText(patch, doCommit = true) {
+    if (selected?.userData.type !== 'text') return;
+    Object.assign(selected.userData.text, patch);
+    buildText(selected, selected.userData.text, selected.userData.color);
+    shadowAll(selected);
+    if (doCommit) commit();
+  }
+  $('oText').addEventListener('input', (e) => setText({ text: e.target.value.slice(0, 200) || ' ' }, false));
+  $('oText').addEventListener('change', () => commit());
+  $('oFont').addEventListener('change', (e) => setText({ font: e.target.value }));
+  $('oBold').addEventListener('change', (e) => setText({ bold: e.target.checked }));
+  $('oOutline').addEventListener('change', (e) => setText({ outline: e.target.checked }));
+  $('oDepth').addEventListener('input', (e) => setText({ depth: +e.target.value }, false));
+  $('oDepth').addEventListener('change', () => commit());
+  $('oBillboard').addEventListener('change', (e) => setText({ billboard: e.target.checked }));
+  function addText() {
+    return dialog({ title: '🔤 3D 글자 넣기', okText: '넣기', fields: [
+      { id: 'text', label: '글자 (여러 줄 가능)', type: 'textarea', rows: 3, value: '안녕하세요' },
+      { id: 'font', label: '글꼴', type: 'select', options: [['sans', '고딕(기본)'], ['serif', '명조'], ['mono', '고정폭'], ['cursive', '손글씨풍']], value: 'sans' },
+      { id: 'motion', label: '모션', type: 'select', options: Object.entries(MOTIONS), value: 'bob' },
+    ] }).then((v) => {
+      if (!v) return null;
+      const text = String(v.text || '').trim().slice(0, 200);
+      if (!text) { toast('글자를 입력하세요'); return null; }
+      return add('text', { text: { text, font: v.font, bold: true, depth: 6 }, motion: { type: v.motion }, name: '글자: ' + text.split('\n')[0].slice(0, 12) });
+    });
+  }
+  $('sAddText').addEventListener('click', addText);
+
+  // ---------- 모션 ----------
+  function setMotion(patch, doCommit = true) {
+    if (!selected) return;
+    selected.userData.motion = normMotion({ ...selected.userData.motion, ...patch });
+    syncProps();
+    if (doCommit) commit();
+  }
+  $('oMotion').addEventListener('change', (e) => { setMotion({ type: e.target.value }); if (e.target.value !== 'none' && !motionOn) toggleMotion(true); });
+  $('oMotionSpeed').addEventListener('input', (e) => setMotion({ speed: +e.target.value / 100 }, false));
+  $('oMotionAmt').addEventListener('input', (e) => setMotion({ amt: +e.target.value / 100 }, false));
+  ['oMotionSpeed', 'oMotionAmt'].forEach((id) => $(id).addEventListener('change', () => commit()));
+  function toggleMotion(on = !motionOn) {
+    motionOn = on;
+    $('sMotion').textContent = on ? '⏸ 모션' : '▶ 모션';
+    $('sMotion').classList.toggle('on', on);
+  }
+  $('sMotion').addEventListener('click', () => toggleMotion());
+  $('sMotionReset').addEventListener('click', () => { mt = 0; toast('모션을 처음(0초)으로 돌렸습니다'); });
+
+  // 모션 녹화 → 영상 탭(WebM). 화면을 그대로 녹화하므로 녹화 시간만큼 걸린다
+  let recording = null;
+  async function recordMotion() {
+    if (recording) { recording.stop(); return; }
+    if (!window.MediaRecorder || !renderer.domElement.captureStream) { toast('이 브라우저는 화면 녹화를 지원하지 않습니다'); return; }
+    const v = await dialog({ title: '🎬 3D 모션 녹화', okText: '녹화 시작', fields: [
+      { id: 'sec', label: '길이(초, 1~30)', type: 'number', value: 4, min: 1, max: 30, step: 1 },
+      { id: 'to', label: '녹화한 뒤', type: 'select', options: [['video', '영상 탭에 넣기'], ['file', '파일로 받기'], ['both', '둘 다']], value: 'video' },
+    ], html: '<p class="hint">조작 손잡이·바닥 격자는 빼고 녹화합니다. 녹화 중에도 카메라를 돌릴 수 있습니다.</p>' });
+    if (!v) return;
+    const sec = Math.min(30, Math.max(1, +v.sec || 4));
+    const types = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+    const mime = types.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+    const stream = renderer.domElement.captureStream(30);
+    const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 6e6 } : {});
+    const chunks = [];
+    rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    const hidden = [grid, tcHelper].filter((o) => o.visible);
+    objs.forEach((o) => o.traverse((c) => { if (c.userData.helper && c.visible) hidden.push(c); }));
+    hidden.forEach((o) => { o.visible = false; });
+    if (!motionOn) toggleMotion(true);
+    const done = new Promise((res) => { rec.onstop = res; });
+    recording = rec;
+    $('sRecord').textContent = '⏹ 녹화 중지';
+    rec.start(200);
+    const timer = setTimeout(() => rec.state !== 'inactive' && rec.stop(), sec * 1000);
+    await done;
+    clearTimeout(timer);
+    stream.getTracks().forEach((t) => t.stop());
+    hidden.forEach((o) => { o.visible = true; });
+    recording = null;
+    $('sRecord').textContent = '🎬 모션 녹화';
+    const blob = new Blob(chunks, { type: 'video/webm' });
+    lastRecording = blob;
+    if (!blob.size) { toast('녹화된 내용이 없습니다'); return; }
+    const name = `3d-motion-${stamp()}`;
+    if (v.to !== 'video') download(blob, name + '.webm');
+    if (v.to !== 'file' && app.video?.addMediaBlob) { await app.video.addMediaBlob(blob, '3D 모션', 'video'); toast('3D 모션을 영상 탭 V1 끝에 넣었습니다', 3000); }
+    else toast('3D 모션 영상을 저장했습니다');
+  }
+  let lastRecording = null;
+  $('sRecord').addEventListener('click', recordMotion);
+
   $('oScaleReset').addEventListener('click', () => { if (selected) { selected.scale.set(1, 1, 1); syncProps(); commit(); } });
 
   // ---------- 사람: 자세·관절·체형 ----------
@@ -413,6 +605,28 @@ export function initScene(app) {
     d.p = [d.p[0] + 0.5, d.p[1], d.p[2] + 0.5];
     const o = create(d); select(o); commit();
   }
+  // ---------- 복사·잘라내기·붙여넣기 (Ctrl+C / Ctrl+X / Ctrl+V) ----------
+  // 복사본은 브라우저에 남겨 두므로 다른 장면을 불러온 뒤나 새로고침 뒤에도 붙여 넣을 수 있다
+  const CLIP = 'studio.scene.clip';
+  let clip = null, pasteN = 0;
+  try { clip = JSON.parse(localStorage.getItem(CLIP) || 'null'); } catch { clip = null; }
+  function copySel(cut = false) {
+    if (!selected) { toast('먼저 물체를 고르세요'); return false; }
+    clip = serializeOne(selected); delete clip.id; pasteN = 0;
+    try { localStorage.setItem(CLIP, JSON.stringify(clip)); } catch { /* 큰 이미지 판은 메모리에만 */ }
+    if (cut) { const nm = selected.name; removeSel(); toast(`'${nm}'을(를) 잘라냈습니다 — Ctrl+V 로 붙여넣기`); }
+    else toast(`'${clip.name}'을(를) 복사했습니다 — Ctrl+V 로 몇 번이든 붙여넣기`);
+    return true;
+  }
+  function paste() {
+    if (!clip) { toast('먼저 물체를 복사(Ctrl+C)하세요'); return null; }
+    pasteN++;
+    const d = JSON.parse(JSON.stringify(clip));
+    d.name = clip.name + (pasteN > 1 ? ` 복사 ${pasteN}` : ' 복사');
+    d.p = [d.p[0] + 0.5 * pasteN, d.p[1], d.p[2] + 0.5 * pasteN]; // 겹치지 않게 조금씩 비켜 놓는다
+    const o = create(d); select(o); commit();
+    return o;
+  }
   function removeSel() {
     if (!selected) { toast('먼저 물체를 고르세요'); return; }
     const o = selected; select(null);
@@ -434,6 +648,9 @@ export function initScene(app) {
     if (isFinite(box.min.y)) { selected.position.y -= box.min.y; syncProps(); commit(); }
   }
   $('sDup').addEventListener('click', duplicate);
+  $('sCopy').addEventListener('click', () => copySel(false));
+  $('sCut').addEventListener('click', () => copySel(true));
+  $('sPaste').addEventListener('click', paste);
   $('sDel').addEventListener('click', removeSel);
   $('sFocus').addEventListener('click', focusSel);
   $('sGround').addEventListener('click', toGround);
@@ -470,7 +687,7 @@ export function initScene(app) {
     const hide = (o) => { if (o.visible) { helpers.push(o); o.visible = false; } };
     hide(grid); hide(tcHelper);
     objs.forEach((o) => o.traverse((c) => { if (c.userData.helper) hide(c); }));
-    renderer.render(scene, camera);
+    renderNow();
     return new Promise((res) => renderer.domElement.toBlob((b) => { helpers.forEach((o) => { o.visible = true; }); res(b); }, 'image/png'));
   }
   $('sShot').addEventListener('click', async () => {
@@ -515,6 +732,7 @@ export function initScene(app) {
       const u = o.userData;
       let noun;
       if (u.type === 'image') noun = `a backdrop image (${o.name})`;
+      else if (u.type === 'text') noun = `3D text "${u.text.text.replace(/\s+/g, ' ')}"`;
       else {
         const sz = new THREE.Box3().setFromObject(o).getSize(new THREE.Vector3());
         const big = Math.max(sz.x, sz.y, sz.z);
@@ -540,15 +758,14 @@ export function initScene(app) {
     s += ` Background color: ${colorName('#' + scene.background.getHexString())}.`;
     return s;
   }
+  let lastDescription = '';
   $('sDescribe').addEventListener('click', () => {
     const s = describe();
-    if (OFFLINE || !app.gen) { // 오프라인 전용판: 생성 탭이 없으므로 복사만
-      navigator.clipboard?.writeText(s).then(() => toast('장면 설명(영어)을 복사했습니다', 3000), () => prompt('장면 설명 (복사해서 쓰세요)', s));
-      return;
-    }
-    app.gen.usePrompt(s, null, true);
-    showTab('gen');
-    toast('장면 배치를 문장으로 바꿔 넣었습니다. 앞에 원하는 내용을 덧붙이세요', 3500);
+    // 다른 그림 도구에 붙여 넣을 수 있게 영어 설명을 복사만 한다(이 앱은 인터넷에 연결하지 않음)
+    lastDescription = s;
+    const fallback = () => dialog({ title: '📝 장면 설명 (영어)', okText: '닫기', fields: [{ id: 'text', label: '설명', type: 'textarea', rows: 8, value: s }], html: '<p class="hint">글자를 모두 골라(Ctrl+A) 복사(Ctrl+C)해서 쓰세요.</p>' });
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(s).then(() => toast('장면 설명(영어)을 복사했습니다', 3000), fallback);
+    else fallback();
   });
 
   // ---------- 이미지 판 ----------
@@ -596,6 +813,9 @@ export function initScene(app) {
     if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); e.shiftKey ? $('sRedo').click() : $('sUndo').click(); return; }
     if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); $('sRedo').click(); return; }
     if ((e.ctrlKey || e.metaKey) && k === 'd') { e.preventDefault(); duplicate(); return; }
+    if ((e.ctrlKey || e.metaKey) && k === 'c') { e.preventDefault(); copySel(false); return; }
+    if ((e.ctrlKey || e.metaKey) && k === 'x') { e.preventDefault(); copySel(true); return; }
+    if ((e.ctrlKey || e.metaKey) && k === 'v') { e.preventDefault(); paste(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (k === 'w') setMode('translate');
     else if (k === 'e') setMode('rotate');
@@ -603,6 +823,7 @@ export function initScene(app) {
     else if (k === 'f') focusSel();
     else if (k === 'delete' || k === 'backspace') { e.preventDefault(); removeSel(); }
     else if (k === 'escape') select(null);
+    else if (k === 'm') toggleMotion();
   });
 
   // ---------- 그리기 반복 ----------
@@ -616,9 +837,12 @@ export function initScene(app) {
   new ResizeObserver(resize).observe(stage);
   onTab((t) => { if (t === 'scene') requestAnimationFrame(resize); });
   renderer.setAnimationLoop(() => {
+    const now = performance.now();
+    if (motionOn) mt += Math.min(0.1, (now - lastNow) / 1000);
+    lastNow = now;
     if (currentTab() !== 'scene') return; // 다른 탭에서는 쉬어서 배터리 절약
     orbit.update();
-    renderer.render(scene, camera);
+    renderNow();
   });
 
   // ---------- 시작: 자동 저장본 또는 예시 장면 ----------
@@ -646,6 +870,14 @@ export function initScene(app) {
     _body: () => inner()?.userData.body || null,
     _scale: () => selected ? selected.scale.toArray().map((v) => +v.toFixed(3)) : null,
     _size: () => { if (!selected) return null; const v = new THREE.Box3().setFromObject(selected).getSize(new THREE.Vector3()); return v.toArray().map((x) => +x.toFixed(3)); },
+    _description: () => lastDescription,
+    _motion: () => ({ on: motionOn, t: mt, recording: !!recording }),
+    _setMotionTime: (t) => { mt = t; motionOn = false; toggleMotion(false); },
+    _posed: (name) => { const o = objs.find((x) => x.name === name); if (!o) return null; poseForRender(camera); const r = { p: o.position.toArray().map((v) => +v.toFixed(3)), r: o.rotation.toArray().slice(0, 3).map((v) => +v.toFixed(3)), s: o.scale.toArray().map((v) => +v.toFixed(3)) }; unpose(); return r; },
+    _objData: (name) => { const o = objs.find((x) => x.name === name); return o ? serializeOne(o) : null; },
+    _lastRecording: () => lastRecording,
+    _textAspect: () => { const m = selected?.children[0]; return m?.material?.map ? +(m.material.map.image.width / m.material.map.image.height).toFixed(2) : null; },
+    _clip: () => clip && clip.name,
     _preset: () => selected?.userData.preset || null,
     _move: (x, y, z) => { if (selected) { selected.position.set(x, y, z); commit(); } },
     _serialize: serialize,

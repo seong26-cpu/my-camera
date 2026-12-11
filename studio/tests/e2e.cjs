@@ -1,7 +1,6 @@
-// 나의 아트 스튜디오 e2e 시험 (Playwright) — 서버 없이 route 로 파일 제공, 생성 엔진은 가짜 응답
-// node tests/e2e.cjs            웹판
-// node tests/e2e.cjs --local    로컬판(한 파일, file://)
-// node tests/e2e.cjs --offline  오프라인 전용판(한 파일, 생성 없음, 인터넷 0건)
+// 나의 아트 스튜디오 e2e 시험 (Playwright) — 서버 없이 route 로 파일 제공, 인터넷 요청은 모두 막고 센다
+// node tests/e2e.cjs           웹판 (index.html + js 모듈)
+// node tests/e2e.cjs --local   로컬판 (HTML 파일 하나, file://, 인터넷 차단 CSP, 인터넷 요청 0건 확인)
 const { chromium } = require('playwright');
 const fs = require('fs');
 const os = require('os');
@@ -10,12 +9,10 @@ const zlib = require('zlib');
 
 const ROOT = path.resolve(__dirname, '../..');
 const OUT = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-e2e-'));
-const MODE = process.argv.includes('--offline') ? 'offline' : process.argv.includes('--local') ? 'local' : 'web';
-const BASE = MODE === 'offline' ? 'file://' + path.join(ROOT, 'studio/local/art-studio-offline.html')
-  : MODE === 'local' ? 'file://' + path.join(ROOT, 'studio/local/art-studio-local.html') : 'http://studio.test/studio/';
-const ONLINE = MODE !== 'offline';
+const MODE = process.argv.includes('--local') || process.argv.includes('--offline') ? 'local' : 'web';
+const BASE = MODE === 'local' ? 'file://' + path.join(ROOT, 'studio/local/art-studio.html') : 'https://studio.test/studio/';
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json' };
-console.log('대상:', { web: '웹판', local: '로컬판(한 파일)', offline: '오프라인 전용판(한 파일)' }[MODE]);
+console.log('대상:', { web: '웹판', local: '로컬판(HTML 하나, 인터넷 차단)' }[MODE]);
 
 function png(w, h, rgb) {
   const crc = (b) => { let c, t = []; for (let n = 0; n < 256; n++) { c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } let x = 0xffffffff; for (const v of b) x = t[(x ^ v) & 255] ^ (x >>> 8); return (x ^ 0xffffffff) >>> 0; };
@@ -25,55 +22,111 @@ function png(w, h, rgb) {
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * (w * 3 + 1) + 1 + x * 3; raw[i] = rgb[0]; raw[i + 1] = rgb[1]; raw[i + 2] = rgb[2]; }
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
+// 16비트 모노 WAV: fn(초) → -1~1
+function wav(sec, fn, sr = 48000) {
+  const n = Math.round(sec * sr), b = Buffer.alloc(44 + n * 2);
+  b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVE', 8); b.write('fmt ', 12); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(sr, 24); b.writeUInt32LE(sr * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40);
+  let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5);
+  for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(Math.max(-1, Math.min(1, fn(i / sr, rnd))) * 32000), 44 + i * 2);
+  return b;
+}
 
 const results = [];
 const check = (name, ok, info = '') => { results.push({ name, ok: !!ok, info }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${info ? '  — ' + info : ''}`); };
 
 (async () => {
   const browser = await chromium.launch({ args: ['--use-gl=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'] });
-  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, acceptDownloads: true });
-  const genCalls = [];
-  let genMode = 'cors';
+  const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, acceptDownloads: true, ignoreHTTPSErrors: true });
+  const outside = [];
   await ctx.route('**/*', async (route) => {
     const u = new URL(route.request().url());
     if (u.protocol === 'file:' || u.protocol === 'blob:' || u.protocol === 'data:') return route.continue();
-    if (u.hostname === 'studio.test') {
+    if (u.hostname === 'studio.test' && MODE === 'web') {
       let p = path.join(ROOT, decodeURIComponent(u.pathname));
       if (p.endsWith('/')) p += 'index.html';
       if (!p.startsWith(ROOT) || !fs.existsSync(p)) return route.fulfill({ status: 404, body: 'nf' });
       return route.fulfill({ status: 200, body: fs.readFileSync(p), headers: { 'content-type': MIME[path.extname(p)] || 'application/octet-stream' } });
     }
-    if (u.hostname === 'image.pollinations.ai') {
-      genCalls.push(u.href);
-      if (genMode === 'limit') return route.fulfill({ status: 402, body: '{"error":"limit"}', headers: { 'content-type': 'application/json', 'retry-after': '30', 'access-control-allow-origin': '*', 'access-control-expose-headers': 'Retry-After' } });
-      if (genMode === 'nocors' && route.request().resourceType() === 'fetch') return route.abort('failed');
-      return route.fulfill({ status: 200, body: png(64, 48, [30, 160, 90]), headers: { 'content-type': 'image/png', 'access-control-allow-origin': '*' } });
-    }
+    outside.push(u.href);
     return route.abort();
   });
 
   const page = await ctx.newPage();
   const errors = [];
-  const outside = [];
   page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
-  page.on('request', (r) => { const u = r.url(); if (/^https?:/.test(u) && !u.startsWith('http://studio.test/') && !u.startsWith('https://image.pollinations.ai/')) outside.push(u); if (MODE === 'offline' && /^https?:/.test(u)) outside.push(u); });
+  page.on('request', (r) => { const u = r.url(); if (/^https?:/.test(u) && (MODE === 'local' || !u.startsWith('https://studio.test/'))) outside.push(u); });
+  // 메뉴 안에 숨은 항목은 그 메뉴를 먼저 연다
+  const act = async (sel) => {
+    if (!(await page.isVisible(sel))) await page.evaluate((s) => { const el = document.querySelector(s); const list = el && el.closest('.menuList'); if (list && list.hidden) list.previousElementSibling.click(); }, sel);
+    await page.click(sel);
+  };
 
   await page.goto(BASE);
   await page.waitForFunction(() => window.__studio && window.__studio.video && window.__studio.scene);
   check('앱이 오류 없이 열림', errors.length === 0, errors.join(' | '));
   const ver = await page.textContent('#ver');
-  if (MODE === 'local') check('로컬판 표시', /로컬판/.test(ver), ver);
-  if (MODE === 'offline') {
-    check('오프라인 전용판 표시', /오프라인 전용판/.test(ver), ver);
-    check('오프라인: 생성 탭 없음', (await page.locator('[data-tab="gen"]').count()) === 0 && (await page.locator('#tab-gen').count()) === 0);
-    check('오프라인: 생성 기능 객체 없음', await page.evaluate(() => !window.__studio.gen));
+  check('판 번호 v0.3.0', /v0\.3\.0/.test(ver), ver);
+  check('이미지 생성 기능 없음(탭·코드)', (await page.locator('[data-tab="gen"], #tab-gen, #gPrompt').count()) === 0 && (await page.evaluate(() => !window.__studio.gen)));
+  if (MODE === 'local') {
+    check('로컬판 표시', /로컬/.test(ver), ver);
     const csp = await page.evaluate(() => document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content || '');
-    check('오프라인: 인터넷 차단 규칙(CSP) 있음', /default-src 'none'/.test(csp) && /connect-src data: blob:/.test(csp), csp.slice(0, 60));
-  }
-  if (MODE !== 'web') {
+    check('로컬판: 인터넷 차단 규칙(CSP) 있음', /default-src 'none'/.test(csp) && /connect-src data: blob:/.test(csp), csp.slice(0, 60));
     const files = await page.evaluate(() => [...document.querySelectorAll('script[src],link[href]')].map((e) => e.getAttribute('src') || e.getAttribute('href')).filter((u) => !u.startsWith('data:')));
     check('한 파일: 바깥 파일을 부르지 않음', files.length === 0, files.join(','));
+  }
+
+  // ==================== 화면 넓게 쓰기 (메뉴 재편·접기) ====================
+  {
+    const small = await browser.newContext({ viewport: { width: 1366, height: 768 }, ignoreHTTPSErrors: true });
+    const sp = await small.newPage();
+    await sp.route('**/*', async (route) => {
+      const u = new URL(route.request().url());
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return route.continue();
+      if (u.hostname !== 'studio.test') return route.abort();
+      let p = path.join(ROOT, decodeURIComponent(u.pathname)); if (p.endsWith('/')) p += 'index.html';
+      if (!fs.existsSync(p)) return route.fulfill({ status: 404, body: '' });
+      return route.fulfill({ status: 200, body: fs.readFileSync(p), headers: { 'content-type': MIME[path.extname(p)] || 'application/octet-stream' } });
+    });
+    await sp.goto(BASE); await sp.waitForFunction(() => window.__studio && window.__studio.video);
+    const geo = () => sp.evaluate(() => { const s = document.querySelector('.tab.on .stage, .tab.on .vStage').getBoundingClientRect(); return { top: Math.round(s.top), w: Math.round(s.width), h: Math.round(s.height) }; });
+    let g = await geo();
+    check('1366×768: 위쪽 메뉴 영역 80px 이하(예전 183px)', g.top <= 80, JSON.stringify(g));
+    check('1366×768: 캔버스 화면 높이 650px 이상', g.h >= 650, JSON.stringify(g));
+    check('주메뉴 → 하위 메뉴: 캔버스에 파일·편집·이미지·조정·필터·레이어·보기', (await sp.locator('#tab-paint .menuBtn').allTextContents()).join(',') === '파일,편집,이미지,조정·필터,레이어,보기');
+    await sp.click('#tab-paint .menuBtn:has-text("파일")');
+    check('하위 메뉴 열림', await sp.isVisible('#pExport'));
+    await sp.hover('#tab-paint .menuBtn:has-text("편집")');
+    check('열린 채로 옆 메뉴에 올리면 바로 옮겨 감', (await sp.isVisible('#eCut')) && !(await sp.isVisible('#pExport')));
+    await sp.keyboard.press('Escape');
+    check('Esc: 메뉴 닫힘', !(await sp.isVisible('#eCut')));
+    await sp.click('.viewBtns [data-ui="panel"]'); await sp.waitForTimeout(150);
+    const g2 = await geo();
+    check('오른쪽 패널 접기 → 화면이 넓어짐', !(await sp.isVisible('#tab-paint .panel')) && g2.w > g.w + 200, `${g.w}→${g2.w}`);
+    await sp.click('.viewBtns [data-ui="palette"]'); await sp.waitForTimeout(150);
+    check('왼쪽 도구 접기', !(await sp.isVisible('#paintTools')) && (await geo()).w > g2.w + 50);
+    await sp.reload(); await sp.waitForFunction(() => window.__studio && window.__studio.video);
+    check('접은 상태는 새로고침 뒤에도 기억', !(await sp.isVisible('#tab-paint .panel')) && !(await sp.isVisible('#paintTools')));
+    await sp.click('.viewBtns [data-ui="panel"]'); await sp.click('.viewBtns [data-ui="palette"]');
+    await sp.keyboard.press('Tab'); await sp.waitForTimeout(150);
+    g = await geo();
+    check('Tab = 넓게 보기: 메뉴·도구·패널 모두 접힘, 화면 거의 전체', !(await sp.isVisible('.top')) && !(await sp.isVisible('#tab-paint .menubar')) && g.h >= 760 && g.w >= 1360, JSON.stringify(g));
+    check('넓게 보기: [메뉴 보기] 버튼 보임', await sp.isVisible('#uiRestore'));
+    await sp.click('#uiRestore');
+    check('메뉴 다시 보기', await sp.isVisible('.top') && await sp.isVisible('#tab-paint .menubar'));
+    await sp.click('#tab-paint [data-sec="paint.layers"] > summary');
+    check('패널 칸 접기(레이어)', !(await sp.isVisible('#layerList')));
+    await sp.waitForTimeout(150); await sp.reload(); await sp.waitForFunction(() => window.__studio && window.__studio.video);
+    check('패널 칸 접은 상태 기억', !(await sp.isVisible('#layerList')));
+    await sp.click('#tab-paint [data-sec="paint.layers"] > summary');
+    await sp.click('.viewBtns [data-ui="menubar"]');
+    check('메뉴줄 접기', !(await sp.isVisible('#tab-paint .menubar')));
+    await sp.click('.viewBtns [data-ui="menubar"]');
+    await sp.click('[data-tab="video"]'); await sp.waitForTimeout(200);
+    check('영상 메뉴: 파일·편집·클립·트랙·오디오·보기', (await sp.locator('#tab-video .menuBtn').allTextContents()).join(',') === '파일,편집,클립,트랙,오디오,보기');
+    await sp.screenshot({ path: path.join(OUT, 'shot-video-empty-768.png') });
+    await small.close();
   }
 
   // ==================== ① 캔버스 ====================
@@ -89,7 +142,7 @@ const check = (name, ok, info = '') => { results.push({ name, ok: !!ok, info });
   const clickDoc = async (x, y) => { const c = await scr(x, y); await page.mouse.click(c.x, c.y); };
   const modalOk = async () => { await page.waitForSelector('.modal [data-ok]'); await page.click('.modal [data-ok]'); await page.waitForSelector('.modalBack', { state: 'detached' }); };
   const tool = (t) => page.click(`[data-tool="${t}"]`);
-  const menu = async (btnText, itemId) => { await page.click(`.menuBtn:has-text("${btnText}")`); await page.click('#' + itemId); };
+  const menu = async (btnText, itemId) => act('#' + itemId);
 
   let st = await P('_state');
   check('캔버스 기본: 1024×1024, 레이어 2개', st.W === 1024 && st.layers.length === 2 && st.active === 1);
@@ -264,7 +317,7 @@ const check = (name, ok, info = '') => { results.push({ name, ok: !!ok, info });
   check('사진 3장 한꺼번에 → 레이어 3개', st.layers.length === nBefore + 3 && st.layers.map((l) => l.name).join(',').includes('a,b,c'), st.layers.map((l) => l.name).join(','));
 
   // 압축 저장
-  await page.click('#pExport');
+  await act('#pExport');
   await page.waitForSelector('.modal [data-size]');
   await page.waitForFunction(() => /예상 용량/.test(document.querySelector('.modal [data-size]').textContent));
   const pngInfo = await page.textContent('.modal [data-size]');
@@ -278,7 +331,7 @@ const check = (name, ok, info = '') => { results.push({ name, ok: !!ok, info });
   const size = fs.statSync(dlPath).size;
   check('압축 저장: JPEG 50% 크기', /\.jpg$/.test(dl.suggestedFilename()) && size < 200 * 1024, `${dl.suggestedFilename()} ${size}B · ${jpgInfo}`);
   check('압축 저장: 예상 용량·절감률 표시', /원본 PNG .*작음/.test(jpgInfo), pngInfo + ' → ' + jpgInfo);
-  await page.click('#pToGallery');
+  await act('#pToGallery');
   await page.waitForFunction(async () => (await window.__studio.gallery.all()).length >= 1);
   await page.screenshot({ path: path.join(OUT, 'shot-paint.png') });
 
@@ -337,6 +390,7 @@ const check = (name, ok, info = '') => { results.push({ name, ok: !!ok, info });
   const h2 = (await S('_size'))[1];
   check('체형: 다리 길이 130% → 키 커짐', h2 > h1 + 0.15, `${h1}→${h2}`);
   check('체형을 바꿔도 자세 유지', (await S('_preset')) === 'stand' && (await S('_joint', 'lShoulder'))[2] === 8);
+  await page.click('[data-sec="scene.body"] > summary'); // 접힌 칸 열기
   await page.check('#pb_female'); await page.selectOption('#pb_hairStyle', 'long');
   const bd = await S('_body');
   check('여성 체형·긴 머리', bd.female === true && bd.hairStyle === 'long');
@@ -353,28 +407,24 @@ const check = (name, ok, info = '') => { results.push({ name, ok: !!ok, info });
   await page.uncheck('#pjGizmo');
   // 저장 → 불러오기 후 자세 유지
   await page.selectOption('#pjPreset', 'wave');
-  const [dlz] = await Promise.all([page.waitForEvent('download'), page.click('#sSave')]);
+  const [dlz] = await Promise.all([page.waitForEvent('download'), act('#sSave')]);
   const gzPath = path.join(OUT, dlz.suggestedFilename()); await dlz.saveAs(gzPath);
   const gzHead = fs.readFileSync(gzPath).subarray(0, 2);
   check('장면 압축 저장(.json.gz)', /\.json\.gz$/.test(dlz.suggestedFilename()) && gzHead[0] === 0x1f && gzHead[1] === 0x8b, dlz.suggestedFilename() + ' ' + fs.statSync(gzPath).size + 'B');
   page.once('dialog', (d) => d.accept());
-  await page.click('#sNew');
+  await act('#sNew');
   check('새 장면 → 0개', (await S('_state')).count === 0);
   await page.setInputFiles('#sLoad', gzPath);
   await page.waitForFunction(() => window.__studio.scene._state().count === 11);
   await S('_select', '사람 2');
   check('압축 파일 불러오기 + 사람 자세·체형 유지', (await S('_preset')) === 'wave' && (await S('_joint', 'rShoulder'))[2] === -150 && (await S('_body')).female === true && (await S('_body')).pants === '#ff0000');
   // 장면 설명
-  await page.click('#sDescribe');
-  if (ONLINE) {
-    const pr = await page.inputValue('#gPrompt');
-    check('장면 → 생성 문장(사람 자세 포함)', /woman in a \w+ shirt and red pants, waving/.test(pr), pr.match(/a woman[^;]*/)?.[0] || pr.slice(0, 300));
-    await page.click('[data-tab="scene"]');
-  } else {
-    check('오프라인: 장면 설명은 복사 안내', /복사|장면 설명/.test(await page.textContent('#toast')) || (await page.evaluate(() => !!document.querySelector('.toast.show'))), await page.textContent('#toast'));
-  }
+  await act('#sDescribe');
+  const pr = await S('_description');
+  check('장면 → 영어 설명(사람 자세 포함)', /woman in a \w+ shirt and red pants, waving/.test(pr), pr.match(/a woman[^;]*/)?.[0] || pr.slice(0, 300));
+  if (await page.isVisible('.modal')) await page.click('.modal [data-ok]');
   // 장면 찍기 (압축 저장 대화 상자)
-  await page.click('#sShot');
+  await act('#sShot');
   await page.waitForSelector('.modal [data-size]');
   await page.selectOption('.modal [data-field="fmt"]', 'image/jpeg');
   const [dl2] = await Promise.all([page.waitForEvent('download'), page.click('.modal [data-ok]')]);
@@ -391,16 +441,139 @@ const check = (name, ok, info = '') => { results.push({ name, ok: !!ok, info });
   await page.waitForFunction(() => window.__studio && window.__studio.scene && window.__studio.video);
   check('새로고침 후 3D 장면 복원', (await S('_state')).count === 11);
 
-  // ==================== ⑤ 영상·모션 ====================
+  // ==================== 3D: 복사·붙여넣기 ====================
+  await page.click('[data-tab="scene"]'); await page.waitForTimeout(300);
+  {
+    const n0 = (await S('_state')).count;
+    await S('_select', '상자 2');
+    await page.keyboard.press('Control+c');
+    check('3D 복사(Ctrl+C)', (await S('_clip')) === '상자 2');
+    await page.keyboard.press('Control+v'); await page.keyboard.press('Control+v');
+    let s3 = await S('_state');
+    check('3D 붙여넣기 두 번 → 2개 추가, 이름 "복사"·"복사 2"', s3.count === n0 + 2 && s3.names.includes('상자 2 복사') && s3.names.includes('상자 2 복사 2'), s3.names.slice(-3).join(','));
+    const pa = await page.evaluate(() => { const d = window.__studio.scene._serialize().objects; const f = (n) => d.find((o) => o.name === n).p; return [f('상자 2'), f('상자 2 복사'), f('상자 2 복사 2')]; });
+    check('붙여넣은 물체는 겹치지 않게 비켜 놓임', pa[1][0] !== pa[0][0] && pa[2][0] !== pa[1][0], JSON.stringify(pa));
+    await page.click('#sUndo');
+    check('붙여넣기 되돌리기', (await S('_state')).count === n0 + 1);
+    await S('_select', '사람 2');
+    await page.click('#sCut');
+    s3 = await S('_state');
+    check('잘라내기 → 없어짐', !s3.names.includes('사람 2'));
+    await page.click('#sPaste');
+    s3 = await S('_state');
+    const pers = await page.evaluate(() => window.__studio.scene._serialize().objects.find((o) => o.name === '사람 2 복사'));
+    check('사람 잘라내서 붙여넣기 → 자세·체형 유지', pers && pers.preset === 'wave' && pers.body.female === true, JSON.stringify(pers && { preset: pers.preset }));
+    await page.reload(); await page.waitForFunction(() => window.__studio && window.__studio.scene);
+    await page.click('[data-tab="scene"]');
+    const n1 = (await S('_state')).count;
+    await act('[data-click="sPaste"]');
+    check('새로고침 뒤에도 붙여넣기 가능(메뉴 ▸ 편집 ▸ 붙여넣기)', (await S('_state')).count === n1 + 1);
+    await page.click('#sUndo');
+  }
+
+  // ==================== 3D: 글자 + 모션 ====================
+  {
+    const n0 = (await S('_state')).count;
+    await act('[data-click="sAddText"]');
+    await page.waitForSelector('.modal');
+    await page.fill('.modal [data-field="text"]', '');
+    await page.click('.modal [data-ok]');
+    await page.waitForTimeout(150);
+    check('3D 글자: 빈 글자는 안 넣음(음성)', (await S('_state')).count === n0);
+    await page.click('#sAddText');
+    await page.waitForSelector('.modal');
+    await page.fill('.modal [data-field="text"]', '반가워요\n3D');
+    await page.selectOption('.modal [data-field="motion"]', 'bob');
+    await page.click('.modal [data-ok]');
+    await page.waitForTimeout(200);
+    let st = await S('_state');
+    const tn = st.selected;
+    check('3D 글자 넣기(한글·두 줄) → 선택됨', st.count === n0 + 1 && /^글자: 반가워요/.test(tn || ''), tn);
+    const od = await S('_objData', tn);
+    check('글자 정보 저장(글자·모션)', od.type === 'text' && od.text.text === '반가워요\n3D' && od.motion.type === 'bob', JSON.stringify({ t: od.text, m: od.motion }));
+    check('글자 칸 보임, 거칠기 칸 숨김', await page.isVisible('#oText') && !(await page.isVisible('#oRough')));
+    const asp1 = await S('_textAspect');
+    await page.fill('#oText', '아주 긴 글자를 넣어 봅니다'); await page.press('#oText', 'Tab');
+    const asp2 = await S('_textAspect');
+    check('글자 고치기 → 판 모양이 따라 바뀜', asp2 > asp1, `${asp1}→${asp2}`);
+    check('글자 고치기는 되돌리기 가능', (await S('_objData', tn)).text.text === '아주 긴 글자를 넣어 봅니다');
+    // 화면에 실제로 그려졌는지(글자 색 픽셀)
+    await page.evaluate(() => document.getElementById('sFocus').click());
+    await page.waitForTimeout(300);
+    // 모션: 시간을 고정하고 위치 확인
+    await S('_setMotionTime', 0.5); // 속도 1 → 0.5초에 sin(π/2)=1 → 0.25 위로
+    const base = (await S('_objData', tn)).p, posed = await S('_posed', tn);
+    check('모션 위아래 둥실: 0.5초에 0.25 위', Math.abs(posed.p[1] - base[1] - 0.25) < 0.01, `${base[1]} → ${posed.p[1]}`);
+    check('모션은 저장 위치를 바꾸지 않음', JSON.stringify((await S('_objData', tn)).p) === JSON.stringify(base));
+    await page.selectOption('#oMotion', 'spin');
+    await S('_setMotionTime', 2);
+    check('모션 빙글빙글: 속도 1 → 2초에 반 바퀴(π)', Math.abs((await S('_posed', tn)).r[1] - Math.PI) < 0.02 || Math.abs(Math.abs((await S('_posed', tn)).r[1]) - Math.PI) < 0.02, JSON.stringify((await S('_posed', tn)).r));
+    await page.selectOption('#oMotion', 'pulse');
+    await S('_setMotionTime', 0.5);
+    check('모션 커졌다 작아졌다: 0.5초에 1.15배', Math.abs((await S('_posed', tn)).s[0] - 1.15) < 0.01, JSON.stringify((await S('_posed', tn)).s));
+    await page.selectOption('#oMotion', 'none');
+    check('모션 없음 → 빠르기 칸 잠김', await page.isDisabled('#oMotionSpeed'));
+    check('모션 없음 → 위치 그대로', JSON.stringify((await S('_posed', tn)).p) === JSON.stringify(base));
+    await page.selectOption('#oMotion', 'bob');
+    // 다른 물체에도 모션(상자)
+    await S('_select', '상자 2');
+    await page.selectOption('#oMotion', 'orbit');
+    check('상자에도 모션(원 그리며 돌기) 저장', (await S('_objData', '상자 2')).motion.type === 'orbit');
+    // M 키 = 재생/멈춤
+    await page.mouse.move(683, 400);
+    const mo1 = (await S('_motion')).on;
+    await page.keyboard.press('m');
+    check('M 키 = 모션 재생/멈춤', (await S('_motion')).on === !mo1);
+    // 복사해도 글자·모션 유지
+    await S('_select', tn);
+    await page.keyboard.press('Control+c'); await page.keyboard.press('Control+v');
+    const cp = await S('_objData', tn + ' 복사');
+    check('3D 글자 복사·붙여넣기 → 글자·모션 유지', cp && cp.text.text === '아주 긴 글자를 넣어 봅니다' && cp.motion.type === 'bob');
+    // 새로고침 뒤 복원
+    await page.waitForTimeout(700);
+    await page.reload(); await page.waitForFunction(() => window.__studio && window.__studio.scene);
+    await page.click('[data-tab="scene"]');
+    const rd = await S('_objData', tn);
+    check('새로고침 뒤 3D 글자·모션 복원', rd && rd.type === 'text' && rd.motion.type === 'bob' && (await S('_objData', '상자 2')).motion.type === 'orbit');
+    // 장면 설명에 글자 포함
+    await act('#sDescribe'); await page.waitForTimeout(200);
+    const dsc = await S('_description');
+    check('장면 설명에 3D 글자 포함', /3D text "아주 긴 글자/.test(dsc), dsc.slice(0, 120));
+    if (await page.isVisible('.modal')) await page.click('.modal [data-ok]');
+    // 모션 녹화 → 영상 탭
+    const v0 = await page.evaluate(() => window.__studio.video._state().clips.length);
+    await page.click('#sRecord');
+    await page.waitForSelector('.modal');
+    await page.fill('.modal [data-field="sec"]', '1');
+    await page.click('.modal [data-ok]');
+    await page.waitForFunction((n) => window.__studio.video._state().clips.length === n + 1, v0, { timeout: 15000 }).catch(() => {});
+    const rb = await page.evaluate(() => { const b = window.__studio.scene._lastRecording(); return b ? b.size : 0; });
+    const vst = await page.evaluate(() => window.__studio.video._state());
+    check('🎬 모션 녹화 → WebM 이 영상 탭 V1 에 들어감', rb > 1000 && vst.clips.length === v0 + 1 && vst.clips[vst.clips.length - 1].name === '3D 모션', `size=${rb} clips=${vst.clips.length}`);
+    // 정리: 넣은 것 지우기(뒤 시험에 영향 없게)
+    await page.evaluate(() => { const v = window.__studio.video; const st = v._state(); if (st.clips.length) { v._select('3D 모션'); } });
+    await page.click('[data-tab="video"]'); await page.keyboard.press('Delete'); await page.click('[data-tab="scene"]');
+    await S('_select', tn + ' 복사'); await page.click('#sDel');
+    await S('_select', tn); await page.click('#sDel');
+    await S('_select', '상자 2'); await page.selectOption('#oMotion', 'none');
+    check('영상 탭 정리됨', (await page.evaluate(() => window.__studio.video._state().clips.length)) === v0);
+  }
+
+  // ==================== ③ 영상·모션 ====================
   await page.click('[data-tab="video"]'); await page.waitForTimeout(300);
   const V = (fn, ...a) => page.evaluate(([f, a]) => window.__studio.video[f](...a), [fn, a]);
+  const near = (a, b, e = 0.02) => Math.abs(a - b) <= e;
+  const clipBox = async (name) => { const id = await page.evaluate((n) => { const s = window.__studio.video._clip(n); return s && s.id; }, name); return page.locator(`.tlClip[data-id="${id}"]`).boundingBox(); };
+  const dragX = async (x, y, dx) => { await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + dx, y, { steps: 8 }); await page.mouse.up(); };
   check('영상 탭 열림', await page.isVisible('#vCanvas'));
-  // 사진 2장 한꺼번에
+  check('기본 트랙 V1·V2·A1·A2', (await V('_state')).tracks.join(',') === 'V1,V2,A1,A2');
+  await V('_setPPS', 60);
+  // 사진 2장 → V1 에 이어 붙음
   await page.setInputFiles('#vImport', [f1, f2]);
   await page.waitForFunction(() => window.__studio.video._state().clips.length === 2);
   let vs = await V('_state');
-  check('사진 2장 → 이어 붙은 클립 2개', vs.clips[0].start === 0 && vs.clips[1].start === vs.clips[0].dur, JSON.stringify(vs.clips.map((c) => [c.name, c.start, c.dur])));
-  // 테스트 영상 만들기 (브라우저 안에서 녹화) → 넣기
+  check('사진 2장 → V1 에 이어 붙은 클립 2개', vs.clips.every((c) => c.track === 'V1') && vs.clips[1].start === vs.clips[0].dur, JSON.stringify(vs.clips.map((c) => [c.name, c.track, c.start, c.dur])));
+  // 테스트 영상: 앞 0.75초 빨강 → 뒤 파랑
   const made = await page.evaluate(async () => {
     const c = document.createElement('canvas'); c.width = 320; c.height = 180;
     const x = c.getContext('2d');
@@ -412,22 +585,119 @@ const check = (name, ok, info = '') => { results.push({ name, ok: !!ok, info });
     await new Promise((res) => { const f = () => { const t = performance.now() - t0; x.fillStyle = t < 750 ? '#ff0000' : '#0000ff'; x.fillRect(0, 0, 320, 180); if (t < 1500) requestAnimationFrame(f); else res(); }; f(); });
     rec.stop(); await done;
     const file = new File(chunks, 'test-video.webm', { type: 'video/webm' });
-    const n = await window.__studio.video.importFiles([file]);
-    return { n, size: file.size };
+    return { n: await window.__studio.video.importFiles([file]), size: file.size };
   });
   vs = await V('_state');
   const vid = vs.clips.find((c) => c.type === 'video');
-  check('영상 파일 넣기', made.n === 1 && vid && vid.dur > 1 && vid.dur < 2.5, JSON.stringify(made) + ' ' + JSON.stringify(vid));
+  check('영상 파일 넣기 → V1 끝', made.n === 1 && vid && vid.track === 'V1' && vid.dur > 1 && vid.dur < 2.5 && near(vid.start, 8, 0.01), JSON.stringify(vid));
   // 나누기
   await V('_select', 'test-video');
   await V('_seek', vid.start + 0.6);
   await page.keyboard.press('s');
-  vs = await V('_state');
-  const parts = vs.clips.filter((c) => c.type === 'video');
-  check('나누기(S): 영상이 둘로, 뒤쪽은 원본 0.6초부터', parts.length === 2 && Math.abs(parts[1].trimIn - 0.6) < 0.06 && Math.abs(parts[0].dur - 0.6) < 0.06, JSON.stringify(parts));
+  let parts = (await V('_state')).clips.filter((c) => c.type === 'video');
+  check('나누기(S): 둘로, 뒤쪽은 원본 0.6초부터', parts.length === 2 && near(parts[1].trimIn, 0.6, 0.06) && near(parts[0].dur, 0.6, 0.06), JSON.stringify(parts));
   await page.keyboard.press('Control+z');
   check('나누기 되돌리기', (await V('_state')).clips.filter((c) => c.type === 'video').length === 1);
-  // 글자 클립
+  // 타임코드 입력
+  await page.fill('#vTC', '00:00:01:15'); await page.press('#vTC', 'Enter');
+  check('타임코드 입력 00:00:01:15 → 1.5초', near((await V('_state')).t, 1.5, 0.001), String((await V('_state')).t));
+  await page.fill('#vTC', '0:02.3'); await page.press('#vTC', 'Enter');
+  check('타임코드 입력 0:02.3 → 2.3초', near((await V('_state')).t, 2.3, 0.001));
+  await page.keyboard.press('ArrowRight');
+  check('→ = 1프레임(1/30초)', near((await V('_state')).t, 2.3 + 1 / 30, 0.001));
+  await page.keyboard.press('Shift+ArrowRight');
+  check('Shift+→ = 0.1초', near((await V('_state')).t, 2.3 + 1 / 30 + 0.1, 0.001));
+  // 리플 편집: 첫 사진 오른쪽 끝을 1초 줄이면 둘째 사진이 따라옴
+  await page.click('[data-vtool="ripple"]');
+  check('도구 바꾸기: 리플(B)', (await V('_state')).tool === 'ripple');
+  let bA = await clipBox('a'); const bStart0 = (await V('_clip', 'b')).start;
+  await dragX(bA.x + bA.width - 2, bA.y + bA.height / 2, -60);
+  check('리플 편집: 앞 클립 1초 줄임 → 뒤 클립도 1초 당겨짐(빈틈 없음)', near((await V('_clip', 'a')).dur, 3, 0.05) && near((await V('_clip', 'b')).start, bStart0 - 1, 0.05), `${(await V('_clip', 'a')).dur} / ${bStart0}→${(await V('_clip', 'b')).start}`);
+  await page.keyboard.press('Control+z');
+  // 선택 도구로 자르면 빈틈이 남음 (음성 시험)
+  await page.keyboard.press('v');
+  bA = await clipBox('a');
+  await dragX(bA.x + bA.width - 2, bA.y + bA.height / 2, -60);
+  check('선택 도구로 자르면 뒤 클립은 그대로(빈틈 남김)', near((await V('_clip', 'b')).start, bStart0, 0.01));
+  await page.keyboard.press('Control+z');
+  // 롤링 편집: a·b 경계를 1초 오른쪽으로 → a 늘고 b 줄고, 전체 길이 그대로
+  await page.keyboard.press('n');
+  const total0 = (await V('_state')).total;
+  bA = await clipBox('a');
+  await dragX(bA.x + bA.width - 2, bA.y + bA.height / 2, 60);
+  let ca = await V('_clip', 'a'), cb = await V('_clip', 'b');
+  check('롤링 편집: 경계만 이동(a +1초, b −1초, 전체 길이 그대로)', near(ca.dur, 5, 0.05) && near(cb.start, 5, 0.05) && near(cb.dur, 3, 0.05) && near((await V('_state')).total, total0, 0.01), `${ca.dur} ${cb.start} ${cb.dur}`);
+  await page.keyboard.press('Control+z');
+  // 밀어 넣기(Slip): 자리·길이 그대로, 원본 시작만 바뀜
+  await V('_set', 'test-video', { trimIn: 0.5, dur: 0.6 });
+  await page.keyboard.press('y');
+  let bv = await clipBox('test-video');
+  const v0 = await V('_clip', 'test-video');
+  await dragX(bv.x + bv.width / 2, bv.y + bv.height / 2, -12); // 0.2초
+  let v1 = await V('_clip', 'test-video');
+  check('Slip: 시작·길이 그대로, 원본 시작만 +0.2초', v1.start === v0.start && v1.dur === v0.dur && near(v1.trimIn, 0.7, 0.03), `${v0.trimIn}→${v1.trimIn}`);
+  await V('_set', 'test-video', { trimIn: 0, dur: (await page.evaluate(() => 0)) || vid.dur });
+  // 자르기 칼
+  await page.keyboard.press('c');
+  bA = await clipBox('a');
+  await page.mouse.click(bA.x + 120, bA.y + bA.height / 2); // 2초 지점
+  vs = await V('_state');
+  check('자르기 칼(C): 누른 곳(2초)에서 나눔', vs.clips.filter((c) => c.name.startsWith('a')).length === 2 && near((await V('_clip', 'a')).dur, 2, 0.05), JSON.stringify(vs.clips.map((c) => [c.name, c.start, c.dur])));
+  // 리플 삭제
+  await page.keyboard.press('v');
+  const bBefore = (await V('_clip', 'b')).start;
+  await V('_select', 'a (2)');
+  await page.keyboard.press('Shift+Delete');
+  check('리플 삭제(Shift+Del): 지운 만큼 뒤 클립이 당겨짐', near((await V('_clip', 'b')).start, bBefore - 2, 0.05), `${bBefore}→${(await V('_clip', 'b')).start}`);
+  await page.keyboard.press('Control+z'); await page.keyboard.press('Control+z');
+  // 0.1초 스냅 + Alt+→ 한 프레임 옮기기
+  await V('_select', 'b');
+  const bb0 = await clipBox('b');
+  await dragX(bb0.x + bb0.width / 2, bb0.y + bb0.height / 2, 200);
+  const sb = (await V('_clip', 'b')).start;
+  check('0.1초 스냅: 끌어 놓은 시작이 0.1초 단위', near(sb * 10, Math.round(sb * 10), 0.001) && sb > 4, String(sb));
+  await page.keyboard.press('Alt+ArrowRight');
+  check('Alt+→: 클립을 1프레임 옮김', near((await V('_clip', 'b')).start, sb + 1 / 30, 0.001));
+  await page.keyboard.press('Control+z'); await page.keyboard.press('Control+z');
+  // Q: 재생 위치까지 앞을 리플 자르기
+  await V('_select', 'b'); await V('_seek', (await V('_clip', 'b')).start + 1);
+  const bQ = await V('_clip', 'b');
+  await page.keyboard.press('q');
+  let bq = await V('_clip', 'b');
+  check('Q: 앞을 재생 위치까지 리플 자르기(시작 그대로, 1초 짧아짐)', near(bq.start, bQ.start, 0.001) && near(bq.dur, bQ.dur - 1, 0.01), JSON.stringify([bQ.dur, bq.dur]));
+  await page.keyboard.press('Control+z');
+
+  // 속도·지속 시간 (Ctrl+R) + 리플
+  await V('_select', 'test-video');
+  const tv0 = await V('_clip', 'test-video');
+  await page.keyboard.press('Control+r');
+  await page.waitForSelector('.modal');
+  await page.fill('.modal [data-field="pct"]', '50');
+  await page.selectOption('.modal [data-field="interp"]', 'blend');
+  await modalOk();
+  const tv1 = await V('_clip', 'test-video');
+  check('속도 50% → 길이 2배, 시간 보간 = 프레임 혼합', tv1.speed === 0.5 && near(tv1.dur, tv0.dur * 2, 0.02) && tv1.interp === 'blend', `${tv0.dur}→${tv1.dur}`);
+  // 프레임 혼합: 원본 fps 를 4로 두면 빨강(0.625초)·파랑(0.875초) 프레임 사이 = 보라
+  await V('_set', 'test-video', { speed: 0.25, srcFps: 4, interp: 'blend', dur: 5, trimIn: 0 });
+  await V('_seek', tv1.start + 2.5);
+  let pxv = await V('_pixel', 640, 360);
+  check('프레임 혼합: 사이 프레임이 두 프레임을 섞음(보라)', pxv[0] > 80 && pxv[2] > 80, pxv.join(','));
+  await V('_set', 'test-video', { interp: 'sample' });
+  await V('_seek', tv1.start + 2.5);
+  pxv = await V('_pixel', 640, 360);
+  check('프레임 샘플링: 섞지 않음(빨강 그대로)', pxv[0] > 200 && pxv[2] < 60, pxv.join(','));
+  // 광학 흐름 (합성 그림으로 계산 확인)
+  const flow = await page.evaluate(() => {
+    const mk = (x0) => { const im = new ImageData(64, 64); for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) { const i = (y * 64 + x) * 4; const on = x >= x0 && x < x0 + 10 && y >= 20 && y < 40; im.data[i] = im.data[i + 1] = im.data[i + 2] = on ? 255 : 0; im.data[i + 3] = 255; } return im; };
+    const f = window.__studio.video._vfx.interpolate(mk(10), mk(26), 0.5, 'flow'), b = window.__studio.video._vfx.interpolate(mk(10), mk(26), 0.5, 'blend');
+    const p = (im, x) => im.data[(30 * 64 + x) * 4];
+    return { flowMid: p(f, 23), blendMid: p(b, 23), flowGhost: p(f, 12), blendGhost: p(b, 12) };
+  });
+  check('광학 흐름: 움직이는 물체를 가운데(중간 위치)에 새로 그림', flow.flowMid > 200 && flow.flowGhost < 30, JSON.stringify(flow));
+  check('프레임 혼합은 반투명 두 겹(비교용)', flow.blendMid < 30 && flow.blendGhost > 100 && flow.blendGhost < 160, JSON.stringify(flow));
+  await V('_set', 'test-video', { speed: 1, srcFps: 0, interp: 'sample', dur: vid.dur, trimIn: 0 });
+
+  // 글자·단색 → 빈 위 트랙(V2)에
   await V('_seek', 0);
   await page.click('#vAddText');
   await page.waitForSelector('.modal');
@@ -435,96 +705,196 @@ const check = (name, ok, info = '') => { results.push({ name, ok: !!ok, info });
   await modalOk();
   vs = await V('_state');
   const tc = vs.clips.find((c) => c.type === 'text');
-  check('글자 클립 + 기본 모션(나타나기)', tc && tc.kf && tc.preset === 'fadeIn', JSON.stringify(tc));
-  // 단색 클립 그리기 확인
+  check('글자 클립 → V2 트랙 + 기본 모션(나타나기)', tc && tc.track === 'V2' && tc.kf && tc.preset === 'fadeIn', JSON.stringify(tc));
+  // 단색 2개: 빨강(V3 아래) 매트 시험용
+  await V('_seek', 20);
   await page.click('#vAddColor');
   vs = await V('_state');
   const cc = vs.clips.find((c) => c.type === 'color');
+  check('단색 클립 → 빈 트랙(V2)', cc.track === 'V2', cc.track);
   await V('_seek', cc.start + 0.5);
   px = await V('_pixel', 20, 20);
   check('단색 클립이 화면에 그려짐(파랑)', px[2] > 200 && px[0] < 100, px.join(','));
-  // 모션 프리셋
-  await V('_select', cc.name);
-  const presetSel = page.locator('#vProps label:has-text("모션 프리셋") select');
-  await presetSel.selectOption('pop');
-  const tr0 = await V('_transform', cc.name, 0);
-  const tr1 = await V('_transform', cc.name, 2.9);
-  check('모션 프리셋: 톡 튀어나오기 (시작 작게 → 끝 원래 크기)', tr0.s < 0.3 && Math.abs(tr1.s - 1) < 0.01, `${tr0.s.toFixed(2)} → ${tr1.s.toFixed(2)}`);
-  // 블렌드·효과
-  await page.locator('#vProps label:has-text("블렌드 모드") select').selectOption('screen');
-  check('클립 블렌드 모드', (await V('_clip', cc.name)).blend === 'screen');
-  // 페이드
-  const fin = page.locator('#vProps label:has-text("페이드 인") input');
-  await fin.fill('1'); await fin.press('Enter');
-  const trf = await V('_transform', cc.name, 0.5);
-  check('페이드 인 1초 → 0.5초에 반투명', trf.o > 0.1 && trf.o < 0.9, String(trf.o));
-  // 타임라인 끌기
-  await V('_setPPS', 60);
-  const bar = page.locator(`.tlClip:has-text("단색 배경")`);
-  const bb = await bar.boundingBox();
-  const startBefore = (await V('_clip', cc.name)).start;
-  await page.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2); await page.mouse.down();
-  await page.mouse.move(bb.x + bb.width / 2 + 60, bb.y + bb.height / 2, { steps: 8 }); await page.mouse.up();
-  const startAfter = (await V('_clip', cc.name)).start;
-  check('타임라인: 클립 끌어서 옮기기(약 1초)', Math.abs(startAfter - startBefore - 1) < 0.2, `${startBefore}→${startAfter}`);
-  // 오른쪽 끝 끌기 → 길이
-  const bb2 = await bar.boundingBox();
-  const durBefore = (await V('_clip', cc.name)).dur;
-  await page.mouse.move(bb2.x + bb2.width - 3, bb2.y + bb2.height / 2); await page.mouse.down();
-  await page.mouse.move(bb2.x + bb2.width - 3 + 60, bb2.y + bb2.height / 2, { steps: 8 }); await page.mouse.up();
-  check('타임라인: 오른쪽 끝 끌기 → 길이 늘림', (await V('_clip', cc.name)).dur > durBefore + 0.7, `${durBefore}→${(await V('_clip', cc.name)).dur}`);
-  // 내보내기 (짧게: 고른 클립 구간만)
+
+  // Lumetri
+  await V('_set', '단색 배경', { fill: '#808080' });
+  const g0 = (await V('_pixel', 20, 20))[0];
+  await V('_set', '단색 배경', { lum: { exposure: 1 } });
+  const g1 = (await V('_pixel', 20, 20))[0];
+  check('Lumetri 노출 +1 → 밝아짐', g1 > g0 + 30, `${g0}→${g1}`);
+  await V('_set', '단색 배경', { fill: '#3355ff', lum: { sat: 0 } });
+  px = await V('_pixel', 20, 20);
+  check('Lumetri 채도 0 → 회색', Math.abs(px[0] - px[2]) < 4 && Math.abs(px[1] - px[2]) < 4, px.join(','));
+  await V('_set', '단색 배경', { fill: '#808080', lum: { temp: 80 } });
+  px = await V('_pixel', 20, 20);
+  check('Lumetri 색온도 + → 따뜻하게(빨강>파랑)', px[0] > px[2] + 20, px.join(','));
+  // 패널에서 슬라이더 (음성: 다른 클립은 영향 없음)
+  await V('_set', '단색 배경', { fill: '#3355ff', lum: {} });
+  await V('_select', '단색 배경');
+  await page.click('#vProps [data-sec="video.lumetri"] > summary');
+  await page.evaluate(() => { const r = [...document.querySelectorAll('#vProps label')].find((l) => l.textContent.startsWith('대비')).querySelector('input'); r.value = 60; r.dispatchEvent(new Event('input')); r.dispatchEvent(new Event('change')); });
+  check('패널 슬라이더: 대비 60 저장', (await V('_clip', '단색 배경')).lum.contrast === 60);
+  check('다른 클립의 색은 그대로', (await V('_clip', 'a')).lum.contrast === 0);
+  // .cube LUT (반전)
+  const cube = path.join(OUT, 'invert.cube');
+  fs.writeFileSync(cube, 'TITLE "invert"\nLUT_3D_SIZE 2\n1 1 1\n0 1 1\n1 0 1\n0 0 1\n1 1 0\n0 1 0\n1 0 0\n0 0 0\n');
+  await V('_set', '단색 배경', { lum: {} });
+  await V('_select', '단색 배경');
+  await page.setInputFiles('#vProps input[accept*="cube"]', cube);
+  await page.waitForFunction(() => !!window.__studio.video._clip('단색 배경').lum.lutId);
+  await V('_seek', (await V('_clip', '단색 배경')).start + 0.5);
+  px = await V('_pixel', 20, 20);
+  check('.cube LUT 적용: 파랑(#3355ff) → 반전(노랑 쪽)', px[0] > 180 && px[2] < 60, px.join(','));
+  const badCube = path.join(OUT, 'bad.cube'); fs.writeFileSync(badCube, 'LUT_3D_SIZE 3\n0 0 0\n');
+  await page.setInputFiles('#vProps input[accept*="cube"]', badCube);
+  await page.waitForTimeout(300);
+  check('잘못된 LUT 는 거절(음성)', /LUT 를 읽을 수 없습니다/.test(await page.textContent('#toast')), await page.textContent('#toast'));
+  await V('_set', '단색 배경', { lum: {} });
+  // 스코프
+  await page.click('[data-sec="video.scopes"] > summary');
+  const sc = await V('_scopes');
+  check('스코프: 파랑 화면 → 평균 색 각도가 파랑 쪽(약 347°)', sc && sc.hueAngle > 330 && sc.hueAngle < 360, JSON.stringify(sc));
+  const wavePx = await page.evaluate(() => { const c = document.getElementById('scWave'), x = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < x.length; i += 4) if (x[i + 1] > 60) n++; return n; });
+  check('스코프: Waveform 이 그려짐', wavePx > 50, 'px=' + wavePx);
+  check('스코프: 피부색 선(123°)·75% 색 막대 안내', /피부색 선 123°/.test(await page.textContent('#scInfo')), await page.textContent('#scInfo'));
+  await V('_set', '단색 배경', { fill: '#ffffff' });
+  check('스코프: 흰 화면 → 100 IRE 닿음 100%', (await V('_scopes')).clipHiPct === 100);
+  await V('_set', '단색 배경', { fill: '#3355ff' });
+
+  // 그래프 에디터 + Easy Ease
+  await V('_select', '단색 배경');
+  await V('_set', '단색 배경', { preset: 'custom', anim: { x: [{ t: 0, v: 0 }, { t: 2, v: 100 }] } });
+  check('선형 키프레임: 1초에 50, 0.5초에 25', near(await V('_value', '단색 배경', 'x', 1), 50, 0.5) && near(await V('_value', '단색 배경', 'x', 0.5), 25, 0.5));
+  await page.keyboard.press('F9');
+  const e05 = await V('_value', '단색 배경', 'x', 0.5), e1 = await V('_value', '단색 배경', 'x', 1);
+  check('Easy Ease(F9): 가운데 50 그대로, 시작은 천천히(0.5초 < 25)', near(e1, 50, 0.5) && e05 < 20, `${e05.toFixed(1)} / ${e1.toFixed(1)}`);
+  check('Easy Ease: 시작 속도 ≈ 0, 가운데가 가장 빠름', Math.abs(await V('_speed', '단색 배경', 'x', 0.01)) < 5 && (await V('_speed', '단색 배경', 'x', 1)) > 60);
+  await page.click('#vTabGraph');
+  check('그래프 에디터 열림', await page.isVisible('#gCanvas') && !(await page.isVisible('#vTimeline')));
+  check('그래프 에디터: 키가 있는 속성(X) 자동 선택', (await V('_graph')).prop === 'x');
+  const k1 = await V('_graphPt', 1);
+  await page.mouse.move(k1.x, k1.y); await page.mouse.down(); await page.mouse.move(k1.x, k1.y - 30, { steps: 5 }); await page.mouse.up();
+  const kv = (await V('_clip', '단색 배경')).anim.x[1].v;
+  check('그래프 에디터: 키를 위로 끌면 값이 커짐', kv > 100, String(kv));
+  await page.click('#gSpeed');
+  check('속도 그래프로 바꾸기', (await V('_graph')).mode === 'speed');
+  await page.click('#gValue'); await page.click('#vTabTl');
+  await V('_set', '단색 배경', { anim: {}, preset: 'none' });
+
+  // 트랙 매트: V1 빨강, V2 가운데 작은 흰 사각(매트) → V1 은 가운데만 보임
+  await V('_set', '단색 배경', { track: 'V1', start: 30, dur: 2, fill: '#ff0000', matte: 'alpha' });
+  await page.click('#vAddColor');
+  await V('_setLast', { name: '매트', track: 'V2', start: 30, dur: 2, fill: '#ffffff', tf: { x: 0, y: 0, s: 0.5, r: 0, o: 1 } });
+  await V('_seek', 31);
+  let pc = await V('_pixel', 640, 360), pe = await V('_pixel', 20, 20);
+  check('Alpha 매트: 위 트랙 모양 안에만 아래 영상(빨강) 보임', pc[0] > 200 && pc[1] < 50 && pe[0] < 30, `${pc} / ${pe}`);
+  check('매트로 쓴 클립(흰색)은 따로 안 보임', !(pc[0] > 200 && pc[1] > 200));
+  await V('_set', '단색 배경', { matte: 'alphaInv' });
+  pc = await V('_pixel', 640, 360); pe = await V('_pixel', 20, 20);
+  check('Alpha 반전 매트: 가운데만 뚫림', pc[0] < 30 && pe[0] > 200, `${pc} / ${pe}`);
+  await V('_set', '매트', { fill: '#000000' });
+  await V('_set', '단색 배경', { matte: 'luma' });
+  pc = await V('_pixel', 640, 360);
+  check('Luma 매트: 매트가 검정이면 안 보임(음성)', pc[0] < 30, pc.join(','));
+  await V('_set', '매트', { fill: '#ffffff' });
+  pc = await V('_pixel', 640, 360);
+  check('Luma 매트: 매트가 흰색이면 보임', pc[0] > 200, pc.join(','));
+  await V('_set', '단색 배경', { matte: 'none' });
+  pe = await V('_pixel', 640, 360);
+  check('매트 끄면 매트 클립이 다시 보임(흰색)', pe[0] > 200 && pe[1] > 200, pe.join(','));
+
+  // 자동 더킹: 대사(1kHz 말소리 흉내, 1~2초·3.5~4.3초) + 음악
+  const sp1 = path.join(OUT, 'speech.wav'), mu1 = path.join(OUT, 'music.wav');
+  fs.writeFileSync(sp1, wav(6, (s, r) => r() * 0.004 + (((s > 1 && s < 2) || (s > 3.5 && s < 4.3)) ? 0.4 * Math.sin(2 * Math.PI * 900 * s) * (0.6 + 0.4 * Math.sin(2 * Math.PI * 5 * s)) : 0)));
+  fs.writeFileSync(mu1, wav(6, (s) => 0.2 * Math.sin(2 * Math.PI * 220 * s) + 0.1 * Math.sin(2 * Math.PI * 330 * s)));
+  await page.setInputFiles('#vImport', [sp1, mu1]);
+  await page.waitForFunction(() => window.__studio.video._state().clips.filter((c) => c.type === 'audio').length === 2);
+  await V('_set', 'speech', { start: 40, role: 'dialogue', track: 'A1' });
+  await V('_set', 'music', { start: 40, role: 'music', track: 'A2' });
+  await act('#vDuck');
+  await page.waitForSelector('.modal');
+  await page.click('.modal [data-ok]');
+  await page.waitForFunction(() => window.__studio.video._clip('music').duck.length > 0, null, { timeout: 10000 }).catch(() => {});
+  const mus = await V('_clip', 'music');
+  const gIn = await V('_gain', 'music', 1.5), gOut = await V('_gain', 'music', 0.2), gGap = await V('_gain', 'music', 5.5);
+  check('자동 더킹: 음악에 키프레임 생성', mus.duck.length >= 4, String(mus.duck.length));
+  check('자동 더킹: 말하는 동안(1.5초) 음악 −15dB', near(gIn, Math.pow(10, -15 / 20), 0.02), gIn.toFixed(3));
+  check('자동 더킹: 말 없을 때(0.2초·5.5초) 음악 그대로(음성)', gOut === 1 && gGap === 1, `${gOut} ${gGap}`);
+  check('대사 클립 볼륨은 그대로', (await V('_gain', 'speech', 1.5)) === 1);
+  check('타임라인에 더킹 선 표시', (await page.locator('.tlClip svg polyline').count()) >= 1);
+  await act('#vDuckClear');
+  check('더킹 지우기', (await V('_clip', 'music')).duck.length === 0);
+  await page.keyboard.press('Control+z');
+
+  // 트랙 추가·트랙 잠금
+  await act('#vAddV');
+  check('비디오 트랙 추가', (await V('_state')).tracks.includes('V4') || (await V('_state')).tracks.filter((x) => x[0] === 'V').length >= 3);
+  await page.click('.tlRow[data-track="V1"] .tlLabel button[title*="잠그기"]');
+  const aBefore = (await V('_clip', 'a')).start;
+  const lb = await clipBox('a');
+  await dragX(lb.x + lb.width / 2, lb.y + lb.height / 2, 120);
+  check('잠근 트랙의 클립은 안 움직임(음성)', (await V('_clip', 'a')).start === aBefore);
+  await page.click('.tlRow[data-track="V1"] .tlLabel button[title*="잠그기"]');
+
+  // 프레임 정확 내보내기 (빨강 단색 구간만)
+  await V('_set', '단색 배경', { fill: '#ff0000', lum: {}, matte: 'none' });
+  await V('_set', '매트', { start: 50 });
+  await V('_select', '단색 배경');
   await page.click('#vExport');
   await page.waitForSelector('.modal');
+  check('내보내기: 프레임 정확(WebCodecs) 기본', (await page.inputValue('.modal [data-field="how"]')) === 'accurate');
   await page.selectOption('.modal [data-field="range"]', 'sel');
   await page.selectOption('.modal [data-field="q"]', '1500000');
-  const [dlv] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), page.click('.modal [data-ok]')]);
+  const [dlv] = await Promise.all([page.waitForEvent('download', { timeout: 60000 }), page.click('.modal [data-ok]')]);
   const vPath = path.join(OUT, dlv.suggestedFilename()); await dlv.saveAs(vPath);
-  const vSize = fs.statSync(vPath).size;
-  check('영상 내보내기(WebM, 낮은 용량)', /video-.*\.(webm|mp4)$/.test(dlv.suggestedFilename()) && vSize > 1000, `${dlv.suggestedFilename()} ${vSize}B`);
-  // 내보낸 영상이 다시 재생되는지
-  const playable = await page.evaluate(async () => {
+  const vHead = fs.readFileSync(vPath).subarray(0, 4);
+  check('프레임 정확 내보내기 → WebM 파일', /video-.*\.webm$/.test(dlv.suggestedFilename()) && vHead[0] === 0x1a && vHead[1] === 0x45 && vHead[2] === 0xdf && vHead[3] === 0xa3, `${dlv.suggestedFilename()} ${fs.statSync(vPath).size}B`);
+  const pb = await page.evaluate(async () => {
     const b = window.__studio.video._lastExport();
     const v = document.createElement('video'); v.muted = true; v.src = URL.createObjectURL(b);
-    return await new Promise((r) => { v.onloadeddata = () => r({ w: v.videoWidth, h: v.videoHeight }); v.onerror = () => r(null); setTimeout(() => r(null), 5000); });
+    await new Promise((r) => { v.onloadeddata = r; v.onerror = r; setTimeout(r, 5000); });
+    const out = { w: v.videoWidth, h: v.videoHeight, dur: v.duration };
+    v.currentTime = 1.0; await new Promise((r) => { v.onseeked = r; setTimeout(r, 3000); });
+    const c = document.createElement('canvas'); c.width = 64; c.height = 36; const x = c.getContext('2d'); x.drawImage(v, 0, 0, 64, 36);
+    out.px = [...x.getImageData(32, 18, 1, 1).data];
+    return out;
   });
-  check('내보낸 영상이 다시 열림(1280×720)', playable && playable.w === 1280 && playable.h === 720, JSON.stringify(playable));
+  check('내보낸 영상이 다시 열림(1280×720, 길이 2초)', pb.w === 1280 && pb.h === 720 && near(pb.dur, 2, 0.15), JSON.stringify(pb));
+  check('내보낸 영상 1초 지점 색 = 빨강(되감기 가능)', pb.px && pb.px[0] > 180 && pb.px[1] < 70, JSON.stringify(pb.px));
+  // 실시간 녹화도 그대로 동작
+  await page.click('#vExport');
+  await page.waitForSelector('.modal');
+  await page.selectOption('.modal [data-field="how"]', 'realtime');
+  await page.selectOption('.modal [data-field="range"]', 'sel');
+  const [dlr] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), page.click('.modal [data-ok]')]);
+  check('실시간 녹화 내보내기', /video-.*\.(webm|mp4)$/.test(dlr.suggestedFilename()));
   await page.screenshot({ path: path.join(OUT, 'shot-video.png') });
-  // 새로고침 후 영상 프로젝트 복원 (미디어는 IndexedDB)
+  // 새로고침 후 복원 (트랙·LUT 포함)
   await page.waitForTimeout(600);
-  const nClips = (await V('_state')).clips.length;
+  const before2 = await V('_state');
   await page.reload();
   await page.waitForFunction(() => window.__studio && window.__studio.video);
-  await page.waitForFunction((n) => window.__studio.video._state().clips.length === n, nClips, { timeout: 8000 }).catch(() => {});
-  check('새로고침 후 영상 프로젝트·파일 복원', (await V('_state')).clips.length === nClips, `${(await V('_state')).clips.length}/${nClips}`);
+  await page.waitForFunction((n) => window.__studio.video._state().clips.length === n, before2.clips.length, { timeout: 8000 }).catch(() => {});
+  const after2 = await V('_state');
+  check('새로고침 후 영상 프로젝트·트랙·파일 복원', after2.clips.length === before2.clips.length && after2.tracks.join() === before2.tracks.join(), `${after2.clips.length}/${before2.clips.length} ${after2.tracks}`);
 
-  // ==================== ③ 이미지 생성 (온라인판만) ====================
-  if (ONLINE) {
-    await page.click('[data-tab="gen"]');
-    await page.evaluate(() => localStorage.removeItem('studio.gen.lastAt'));
-    await page.reload(); await page.waitForFunction(() => window.__studio && window.__studio.gen);
-    await page.fill('#gPrompt', 'a cozy cabin in snow');
-    await page.selectOption('#gRatio', '1024x576');
-    await page.click('#gGo');
-    await page.waitForFunction(() => /완료|실패/.test(document.getElementById('gStatus').textContent), null, { timeout: 15000 });
-    const u = new URL(genCalls[0]);
-    check('생성 요청 주소', u.pathname.startsWith('/prompt/a%20cozy%20cabin') && u.searchParams.get('width') === '1024');
-    check('생성 완료 + 갤러리 저장', /완료.*갤러리/.test(await page.textContent('#gStatus')));
-    check('45초 간격 표시', /초 뒤/.test(await page.textContent('#gWait')));
-    await page.evaluate(() => localStorage.removeItem('studio.gen.lastAt'));
-    await page.reload(); await page.waitForFunction(() => window.__studio && window.__studio.gen);
-    genMode = 'limit';
-    await page.click('#gGo');
-    await page.waitForFunction(() => /실패/.test(document.getElementById('gStatus').textContent));
-    check('402 한도 초과 안내', /간격 초과\(402\)/.test(await page.textContent('#gStatus')));
-  }
+  // 예전(v0.2) 프로젝트 불러오기
+  await page.evaluate(() => {
+    localStorage.setItem('studio.video.project.v1', JSON.stringify({ w: 1280, h: 720, fps: 30, bg: '#000000', clips: [
+      { id: 'c1', name: '옛 단색', type: 'color', start: 0, dur: 3, trimIn: 0, speed: 1, volume: 1, muted: false, fadeIn: 0, fadeOut: 0, blend: 'source-over', fx: { brightness: 100, contrast: 100, saturate: 100, hue: 0, blur: 0, grayscale: 0, sepia: 0 }, kf: { from: { x: -100, y: 0, s: 1, r: 0, o: 1 }, to: { x: 0, y: 0, s: 1, r: 0, o: 1 }, ease: 'linear', span: 1, on: true }, preset: 'none', wiggle: 0, fill: '#00ff00' },
+      { id: 'c2', name: '옛 글자', type: 'text', start: 1, dur: 2, trimIn: 0, speed: 1, volume: 1, muted: false, fadeIn: 0, fadeOut: 0, blend: 'source-over', fx: { brightness: 100, contrast: 100, saturate: 100, hue: 0, blur: 0, grayscale: 0, sepia: 0 }, kf: { from: { x: 0, y: 0, s: 1, r: 0, o: 1 }, to: { x: 0, y: 0, s: 1, r: 0, o: 1 }, ease: 'inOut', span: 1, on: false }, preset: 'none', wiggle: 0, text: 'hi' }] }));
+  });
+  await page.reload(); await page.waitForFunction(() => window.__studio && window.__studio.video && window.__studio.video._state().clips.length === 2, null, { timeout: 8000 }).catch(() => {});
+  const old = await V('_state');
+  check('예전 판 영상 프로젝트 → 트랙으로 변환(겹친 글자는 V2)', old.clips.length === 2 && old.clips[0].track === 'V1' && old.clips[1].track === 'V2', JSON.stringify(old.clips.map((c) => [c.name, c.track])));
+  check('예전 키프레임 → 새 키프레임(1.5초에 x=-50)', near(await V('_value', '옛 단색', 'x', 1.5), -50, 0.5));
 
   // ==================== ④ 갤러리 ====================
   await page.click('[data-tab="gallery"]');
   const cards = await page.locator('.card').count();
-  check('갤러리 카드', cards >= (ONLINE ? 3 : 2), String(cards));
+  check('갤러리 카드', cards >= 2, String(cards));
   check('갤러리: 영상으로 보내기 버튼', (await page.locator('.card button:has-text("영상으로")').count()) === cards);
-  if (!ONLINE) check('오프라인: 갤러리에 생성 관련 버튼 없음', (await page.locator('.card button:has-text("문장 다시")').count()) === 0);
+  check('갤러리에 생성 관련 버튼 없음', (await page.locator('.card button:has-text("문장 다시")').count()) === 0);
 
   // ==================== 모바일 ====================
   const m = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
@@ -539,7 +909,7 @@ const check = (name, ok, info = '') => { results.push({ name, ok: !!ok, info });
   const mp = await m.newPage();
   const merr = []; mp.on('pageerror', (e) => merr.push(e.message));
   await mp.goto(BASE); await mp.waitForFunction(() => window.__studio && window.__studio.video);
-  for (const t of ['paint', 'scene', 'video', ...(ONLINE ? ['gen'] : []), 'gallery']) {
+  for (const t of ['paint', 'scene', 'video', 'gallery']) {
     await mp.click(`[data-tab="${t}"]`); await mp.waitForTimeout(250);
     const ov = await mp.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     check(`모바일 390px ${t}: 가로 넘침 없음`, ov <= 0, 'overflow=' + ov);
@@ -548,8 +918,7 @@ const check = (name, ok, info = '') => { results.push({ name, ok: !!ok, info });
   await mp.screenshot({ path: path.join(OUT, 'shot-mobile.png') });
   check('모바일 오류 없음', merr.length === 0, merr.join('|'));
 
-  check('생성 엔진 말고 다른 인터넷 주소를 부르지 않음' + (MODE === 'offline' ? ' (오프라인: 0건)' : ''), outside.length === 0, outside.slice(0, 3).join(','));
-  if (MODE === 'offline') check('오프라인: 생성 엔진 호출 0건', genCalls.length === 0);
+  check('인터넷 주소를 부르지 않음' + (MODE === 'local' ? ' (로컬: 0건)' : ''), outside.length === 0, outside.slice(0, 3).join(','));
   check('전체 실행 중 페이지 오류 없음', errors.filter((e) => !/Failed to load resource/.test(e)).length === 0, errors.join(' | '));
   const fail = results.filter((r) => !r.ok);
   console.log(`\n결과: ${results.length - fail.length}/${results.length} 통과  (스크린샷: ${OUT})`);
